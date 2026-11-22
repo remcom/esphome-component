@@ -216,6 +216,12 @@ def test_capture_decoded(bus: FakeBus) -> None:
         "Room setpoint": "20",
         "Condenser inlet temperature": "23.1",
         "Condenser outlet temperature": "22.6",
+        "Liquid line temperature": "18.9",
+        "Discharge gas temperature": "21.3",
+        "Evaporator temperature": "13.3",
+        "Outdoor unit air temperature": "13.4",
+        "Compressor temperature": "26.0",
+        "Outdoor unit target temperature": "5.0",
         "Expansion valve position": "480",
         "Compressor frequency": "0",
         "Circulation pump speed": "60",
@@ -260,6 +266,8 @@ def test_controller_values(bus: FakeBus) -> None:
 def test_outdoor_unit_values(bus: FakeBus) -> None:
     unit = [0] * 22
     unit[0], unit[1], unit[8] = 301, 352, 245  # condenser in/out (0.1 °C), high pressure (0.1 bar)
+    unit[2:7] = [280, 612, -35, -42, 503]  # refrigerant temperatures, 0.1 °C
+    unit[10] = 450  # outdoor unit target, 0.1 °C
     unit[11], unit[13], unit[14], unit[16] = 42, 63, 610, 320  # Hz, 0.1 A, rpm, steps
     unit[20], unit[21] = 0x1D, 0x0204  # compressor + fan + pump; defrost
     bus.send(
@@ -269,6 +277,12 @@ def test_outdoor_unit_values(bus: FakeBus) -> None:
     )
     bus.wait_log(r"'Condenser inlet temperature' >> 30.1 ")
     bus.wait_log(r"'Condenser outlet temperature' >> 35.2 ")
+    bus.wait_log(r"'Liquid line temperature' >> 28.0 ")
+    bus.wait_log(r"'Discharge gas temperature' >> 61.2 ")
+    bus.wait_log(r"'Evaporator temperature' >> -3.5 ")
+    bus.wait_log(r"'Outdoor unit air temperature' >> -4.2 ")
+    bus.wait_log(r"'Compressor temperature' >> 50.3 ")
+    bus.wait_log(r"'Outdoor unit target temperature' >> 45.0 ")
     bus.wait_log(r"'High pressure' >> 24.5 ")
     bus.wait_log(r"'Compressor frequency' >> 42 ")
     bus.wait_log(r"'Compressor current' >> 6.3 ")

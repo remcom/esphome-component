@@ -27,6 +27,18 @@ sensor:
       name: Condenser inlet temperature
     condenser_outlet_temperature:
       name: Condenser outlet temperature
+    liquid_line_temperature:
+      name: Liquid line temperature
+    discharge_gas_temperature:
+      name: Discharge gas temperature
+    evaporator_temperature:
+      name: Evaporator temperature
+    outdoor_unit_air_temperature:
+      name: Outdoor unit air temperature
+    compressor_temperature:
+      name: Compressor temperature
+    outdoor_unit_target_temperature:
+      name: Outdoor unit target temperature
     high_pressure:
       name: High pressure
     compressor_frequency:

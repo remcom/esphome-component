@@ -44,6 +44,15 @@ static constexpr uint16_t REG_CIRCULATION_PUMP_SPEED = 0xA80F;  // %, 5 = stoppe
 // Outdoor unit (0x1E), read by the display (FC04): tenths unless noted.
 static constexpr uint16_t REG_CONDENSER_INLET = 0x0000;
 static constexpr uint16_t REG_CONDENSER_OUTLET = 0x0001;
+// 0x0002-0x0006 and 0x000A: unconfirmed on the Eco. Names from ryckema/Thermia_itec (iTec Eco
+// profile, "candidate"); liquid line and evaporator are inferred from iTec Eco 5 captures
+// (0x0002 tracks the condenser water, 0x0004 drops below the outdoor air while running).
+static constexpr uint16_t REG_LIQUID_LINE = 0x0002;
+static constexpr uint16_t REG_DISCHARGE_GAS = 0x0003;
+static constexpr uint16_t REG_EVAPORATOR = 0x0004;
+static constexpr uint16_t REG_OUTDOOR_UNIT_AIR = 0x0005;
+static constexpr uint16_t REG_COMPRESSOR_TEMPERATURE = 0x0006;
+static constexpr uint16_t REG_OUTDOOR_UNIT_TARGET = 0x000A;  // 0.1 °C
 static constexpr uint16_t REG_HIGH_PRESSURE = 0x0008;           // 0.1 bar
 static constexpr uint16_t REG_COMPRESSOR_FREQUENCY = 0x000B;    // Hz
 static constexpr uint16_t REG_COMPRESSOR_CURRENT = 0x000D;      // 0.1 A
@@ -398,6 +407,12 @@ void ThermiaItecEco::handle_read_(uint8_t slave, const RegisterBlock &block) {
 #ifdef USE_SENSOR
       tenths(REG_CONDENSER_INLET, SENSOR_TYPE_CONDENSER_INLET_TEMPERATURE);
       tenths(REG_CONDENSER_OUTLET, SENSOR_TYPE_CONDENSER_OUTLET_TEMPERATURE);
+      tenths(REG_LIQUID_LINE, SENSOR_TYPE_LIQUID_LINE_TEMPERATURE);
+      tenths(REG_DISCHARGE_GAS, SENSOR_TYPE_DISCHARGE_GAS_TEMPERATURE);
+      tenths(REG_EVAPORATOR, SENSOR_TYPE_EVAPORATOR_TEMPERATURE);
+      tenths(REG_OUTDOOR_UNIT_AIR, SENSOR_TYPE_OUTDOOR_UNIT_AIR_TEMPERATURE);
+      tenths(REG_COMPRESSOR_TEMPERATURE, SENSOR_TYPE_COMPRESSOR_TEMPERATURE);
+      tenths(REG_OUTDOOR_UNIT_TARGET, SENSOR_TYPE_OUTDOOR_UNIT_TARGET_TEMPERATURE);
       scaled(REG_HIGH_PRESSURE, SENSOR_TYPE_HIGH_PRESSURE, 0.1f);
       scaled(REG_COMPRESSOR_FREQUENCY, SENSOR_TYPE_COMPRESSOR_FREQUENCY, 1.0f);
       scaled(REG_COMPRESSOR_CURRENT, SENSOR_TYPE_COMPRESSOR_CURRENT, 0.1f);

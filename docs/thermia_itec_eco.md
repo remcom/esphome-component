@@ -154,6 +154,12 @@ Each platform entry may set `thermia_itec_eco_id` when there is more than one hu
 | `target_supply_temperature` | °C | display → outdoor unit | 0 while there is no demand |
 | `condenser_inlet_temperature` | °C | outdoor unit 0x1E | unconfirmed on the Eco |
 | `condenser_outlet_temperature` | °C | outdoor unit 0x1E | unconfirmed on the Eco |
+| `liquid_line_temperature` | °C | outdoor unit 0x1E | register 0x02; unconfirmed, see below |
+| `discharge_gas_temperature` | °C | outdoor unit 0x1E | register 0x03, hot gas leaving the compressor; unconfirmed |
+| `evaporator_temperature` | °C | outdoor unit 0x1E | register 0x04; unconfirmed, see below |
+| `outdoor_unit_air_temperature` | °C | outdoor unit 0x1E | register 0x05, air at the outdoor unit (0.1 °C, unlike `outdoor_temperature`); unconfirmed |
+| `compressor_temperature` | °C | outdoor unit 0x1E | register 0x06, compressor body; unconfirmed |
+| `outdoor_unit_target_temperature` | °C | outdoor unit 0x1E | register 0x0A, the setpoint the outdoor unit regulates to; unconfirmed |
 | `high_pressure` | bar | outdoor unit 0x1E | unconfirmed on the Eco; unknown while the compressor is idle |
 | `compressor_frequency` | Hz | outdoor unit 0x1E | |
 | `compressor_current` | A | outdoor unit 0x1E | |
@@ -163,6 +169,17 @@ Each platform entry may set `thermia_itec_eco_id` when there is more than one hu
 | `heating_curve`, `heating_curve_min`, `heating_curve_max` | –, °C, °C | settings page | see below |
 | `curve_correction_plus_5`, `curve_correction_0`, `curve_correction_minus_5` | K | settings page | curve offsets at +5 / 0 / −5 °C outside |
 | `heating_stop_temperature`, `setback_temperature`, `room_factor` | °C, °C, – | settings page | |
+
+The six refrigerant sensors (registers 0x02–0x06 and 0x0A) are named after the iTec Eco
+profile of [ryckema/Thermia_itec](https://github.com/ryckema/Thermia_itec), which lists them as
+candidates. Checked against two days of iTec Eco 5 captures from
+[thermia-bus-sniffer](https://github.com/piotr-romanowski/thermia-bus-sniffer): discharge gas
+(mean 32.7 °C running, 17.0 °C idle) and compressor temperature (29.8 / 19.3 °C) rise with the
+compressor; register 0x04 drops below the outdoor air while it runs (5.0 vs 13.6 °C), which is
+why it is called the evaporator here; register 0x02 stays close to the condenser water, hence
+liquid line. Those two names are an inference from that behaviour, not from a source. The Eco 5
+reports no pressure sensor (`high_pressure` stays at 0 or not available), so there is no
+superheat.
 
 The settings sensors come from the HEATING page the display writes to slave 0x0F. Without a
 Thermia Online module it only does so when a setting is changed on the display, so these sensors

@@ -82,6 +82,31 @@ SENSORS: dict[str, tuple[str, cv.Schema]] = {
         "SENSOR_TYPE_CONDENSER_OUTLET_TEMPERATURE",
         _temperature(1),
     ),
+    # Outdoor unit refrigerant circuit, unconfirmed on the Eco (see thermia_itec_eco.cpp).
+    "liquid_line_temperature": (
+        "SENSOR_TYPE_LIQUID_LINE_TEMPERATURE",
+        _temperature(1, entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
+    ),
+    "discharge_gas_temperature": (
+        "SENSOR_TYPE_DISCHARGE_GAS_TEMPERATURE",
+        _temperature(1, entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
+    ),
+    "evaporator_temperature": (
+        "SENSOR_TYPE_EVAPORATOR_TEMPERATURE",
+        _temperature(1, entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
+    ),
+    "outdoor_unit_air_temperature": (
+        "SENSOR_TYPE_OUTDOOR_UNIT_AIR_TEMPERATURE",
+        _temperature(1),
+    ),
+    "compressor_temperature": (
+        "SENSOR_TYPE_COMPRESSOR_TEMPERATURE",
+        _temperature(1, entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
+    ),
+    "outdoor_unit_target_temperature": (
+        "SENSOR_TYPE_OUTDOOR_UNIT_TARGET_TEMPERATURE",
+        _temperature(1, entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
+    ),
     "high_pressure": (
         "SENSOR_TYPE_HIGH_PRESSURE",
         sensor.sensor_schema(
