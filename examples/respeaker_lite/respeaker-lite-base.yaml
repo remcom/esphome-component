@@ -12,7 +12,7 @@
 #     respeaker_lite: github://remcom/esphome-component/examples/respeaker_lite/respeaker-lite-base.yaml@main
 #
 # Based on formatBCE/Respeaker-Lite-ESPHome-integration. Do not change the pins:
-# the board layout sets them. Needs ESPHome 2026.11 or newer.
+# the board layout sets them. Needs ESPHome 2026.12 or newer (wake word audio).
 # =============================================================================
 
 substitutions:
@@ -59,7 +59,7 @@ substitutions:
 esphome:
   name: ${name}
   friendly_name: ${friendly_name}
-  min_version: 2026.11.0
+  min_version: 2026.12.0
   # A list, so a device config can add its own on_boot entries
   on_boot:
     - priority: 375
@@ -285,6 +285,7 @@ switch:
           decibel_reduction: 20
           duration: 0s
       - micro_wake_word.enable_model: stop
+      - script.execute: apply_wake_word_sensitivity
       - media_player.repeat_one:
           id: external_media_player
           announcement: true
@@ -298,6 +299,7 @@ switch:
     on_turn_off:
       - script.stop: ring_timeout
       - micro_wake_word.disable_model: stop
+      - script.execute: apply_wake_word_sensitivity
       - media_player.repeat_off:
           id: external_media_player
           announcement: true
@@ -563,9 +565,19 @@ micro_wake_word:
                           id: external_media_player
                           announcement: true
                     else:
+                      # Home Assistant verifies the wake word: light up at once, but no
+                      # wake sound, so the command can follow the wake word
                       - if:
                           condition:
-                            switch.is_on: wake_sound
+                            lambda: return id(va).is_wake_word_audio_active();
+                          then:
+                            - lambda: id(va_phase) = ${phase_waiting};
+                            - script.execute: update_led
+                      - if:
+                          condition:
+                            and:
+                              - switch.is_on: wake_sound
+                              - lambda: return !id(va).is_wake_word_audio_active();
                           then:
                             - script.execute: {id: play_sound, priority: true, sound_file: wake_word_triggered_sound}
                             - delay: 300ms
@@ -585,21 +597,7 @@ select:
       - Moderately sensitive
       - Very sensitive
     on_value:
-      # Cutoffs (uint8) tuned on the Dinner Party Corpus for okay_nabu@20241226.3, hey_jarvis@v2, hey_mycroft@v2
-      - lambda: |-
-          if (x == "Slightly sensitive") {
-            id(okay_nabu).set_probability_cutoff(217);    // 0.85
-            id(hey_jarvis).set_probability_cutoff(247);   // 0.97
-            id(hey_mycroft).set_probability_cutoff(253);  // 0.99
-          } else if (x == "Moderately sensitive") {
-            id(okay_nabu).set_probability_cutoff(176);    // 0.69
-            id(hey_jarvis).set_probability_cutoff(235);   // 0.92
-            id(hey_mycroft).set_probability_cutoff(242);  // 0.95
-          } else {
-            id(okay_nabu).set_probability_cutoff(143);    // 0.56
-            id(hey_jarvis).set_probability_cutoff(212);   // 0.83
-            id(hey_mycroft).set_probability_cutoff(237);  // 0.93
-          }
+      - script.execute: apply_wake_word_sensitivity
 
 voice_assistant:
   id: va
@@ -610,12 +608,18 @@ voice_assistant:
     channels: 0
   media_player: external_media_player
   micro_wake_word: mww
+  # When Home Assistant asks for it, the audio around a detected wake word goes to
+  # Home Assistant, which accepts or rejects the wake word (Voice PE 26.11 behaviour)
+  wake_word_audio:
+    buffer_duration: 1500ms
+    timeout: 2s
   use_wake_word: false
   # The XMOS already does noise suppression and gain control
   noise_suppression_level: 0
   auto_gain: 0 dbfs
   volume_multiplier: 1
   on_client_connected:
+    - script.execute: apply_wake_word_sensitivity
     - micro_wake_word.start:
     - lambda: id(va_phase) = ${phase_idle};
     - script.execute: update_led
@@ -623,11 +627,29 @@ voice_assistant:
     - voice_assistant.stop:
     - lambda: id(va_phase) = ${phase_not_ready};
     - script.execute: update_led
+  # Duck media when the assistant starts, or, when Home Assistant verifies the
+  # wake word, only once it has accepted it
   on_start:
-    - mixer_speaker.apply_ducking:
-        id: media_mixing_input
-        decibel_reduction: 20
-        duration: 0s
+    - if:
+        condition:
+          lambda: return !id(va).is_wake_word_audio_active();
+        then:
+          - mixer_speaker.apply_ducking:
+              id: media_mixing_input
+              decibel_reduction: 20
+              duration: 0s
+  on_wake_word_detected:
+    - if:
+        condition:
+          lambda: return id(va).is_wake_word_audio_active();
+        then:
+          - mixer_speaker.apply_ducking:
+              id: media_mixing_input
+              decibel_reduction: 20
+              duration: 0s
+  on_wake_word_rejected:
+    - lambda: id(va_phase) = ${phase_idle};
+    - script.execute: update_led
   # Waiting until speech starts, then listening until it ends
   on_listening:
     - lambda: id(va_phase) = ${phase_waiting};
@@ -668,6 +690,14 @@ voice_assistant:
           lambda: return code == "cloud-auth-failed";
         then:
           - script.execute: {id: play_sound, priority: true, sound_file: error_cloud_expired_sound}
+    # No verdict on the wake word from Home Assistant: show the error briefly
+    - if:
+        condition:
+          lambda: return code == "wake-word-verification-timeout";
+        then:
+          - delay: 1s
+          - lambda: id(va_phase) = ${phase_idle};
+          - script.execute: update_led
   on_end:
     - wait_until:
         not:
@@ -737,6 +767,39 @@ light:
           max_brightness: 100%
 
 script:
+  # Wake word cutoffs (uint8) for the sensitivity select. When Home Assistant
+  # verifies the wake word, micro_wake_word only proposes detections, so the
+  # cutoffs drop; not while a timer rings, so ending it needs a confident word.
+  # The normal cutoffs are tuned on the Dinner Party Corpus for
+  # okay_nabu@20241226.3, hey_jarvis@v2, hey_mycroft@v2.
+  - id: apply_wake_word_sensitivity
+    then:
+      - lambda: |-
+          const StringRef sensitivity = id(wake_word_sensitivity).current_option();
+          if (id(va).is_wake_word_audio_active() && !id(timer_ringing).state) {
+            uint8_t cutoff = 102;                         // 0.40
+            if (sensitivity == "Slightly sensitive") {
+              cutoff = 128;                               // 0.50
+            } else if (sensitivity == "Very sensitive") {
+              cutoff = 77;                                // 0.30
+            }
+            id(okay_nabu).set_probability_cutoff(cutoff);
+            id(hey_jarvis).set_probability_cutoff(cutoff);
+            id(hey_mycroft).set_probability_cutoff(cutoff);
+          } else if (sensitivity == "Slightly sensitive") {
+            id(okay_nabu).set_probability_cutoff(217);    // 0.85
+            id(hey_jarvis).set_probability_cutoff(247);   // 0.97
+            id(hey_mycroft).set_probability_cutoff(253);  // 0.99
+          } else if (sensitivity == "Moderately sensitive") {
+            id(okay_nabu).set_probability_cutoff(176);    // 0.69
+            id(hey_jarvis).set_probability_cutoff(235);   // 0.92
+            id(hey_mycroft).set_probability_cutoff(242);  // 0.95
+          } else {
+            id(okay_nabu).set_probability_cutoff(143);    // 0.56
+            id(hey_jarvis).set_probability_cutoff(212);   // 0.83
+            id(hey_mycroft).set_probability_cutoff(237);  // 0.93
+          }
+
   # The only place that sets the LED from the device state
   - id: update_led
     mode: restart

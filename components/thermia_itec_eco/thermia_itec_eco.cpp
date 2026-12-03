@@ -52,11 +52,11 @@ static constexpr uint16_t REG_DISCHARGE_GAS = 0x0003;
 static constexpr uint16_t REG_EVAPORATOR = 0x0004;
 static constexpr uint16_t REG_OUTDOOR_UNIT_AIR = 0x0005;
 static constexpr uint16_t REG_COMPRESSOR_TEMPERATURE = 0x0006;
-static constexpr uint16_t REG_OUTDOOR_UNIT_TARGET = 0x000A;  // 0.1 °C
-static constexpr uint16_t REG_HIGH_PRESSURE = 0x0008;           // 0.1 bar
-static constexpr uint16_t REG_COMPRESSOR_FREQUENCY = 0x000B;    // Hz
-static constexpr uint16_t REG_COMPRESSOR_CURRENT = 0x000D;      // 0.1 A
-static constexpr uint16_t REG_OUTDOOR_FAN_SPEED = 0x000E;       // rpm
+static constexpr uint16_t REG_OUTDOOR_UNIT_TARGET = 0x000A;       // 0.1 °C
+static constexpr uint16_t REG_HIGH_PRESSURE = 0x0008;             // 0.1 bar
+static constexpr uint16_t REG_COMPRESSOR_FREQUENCY = 0x000B;      // Hz
+static constexpr uint16_t REG_COMPRESSOR_CURRENT = 0x000D;        // 0.1 A
+static constexpr uint16_t REG_OUTDOOR_FAN_SPEED = 0x000E;         // rpm
 static constexpr uint16_t REG_EXPANSION_VALVE_POSITION = 0x0010;  // steps
 static constexpr uint16_t NOT_AVAILABLE = 0xFFFF;
 static constexpr uint16_t REG_UNIT_STATE = 0x0014;
@@ -73,10 +73,10 @@ static constexpr uint16_t MODE_HOT_WATER = 2;
 static constexpr uint16_t MODE_COOLING = 3;
 
 // Room sensor slot (0x0A): the display reads three words and writes three in one FC23 poll.
-static constexpr uint16_t REG_ROOM_TEMPERATURE = 0xB3B0;  // 0.1 °C, from the sensor
-static constexpr uint16_t ROOM_SENSOR_READ_COUNT = 3;     // temperature, setpoint request, top-up request
-static constexpr uint16_t REG_ROOM_OUTDOOR = 0xB3C4;      // pushed by the display (unused here)
-static constexpr uint16_t REG_ROOM_SETPOINT = 0xB3C5;     // °C, the controller's room setpoint
+static constexpr uint16_t REG_ROOM_TEMPERATURE = 0xB3B0;    // 0.1 °C, from the sensor
+static constexpr uint16_t ROOM_SENSOR_READ_COUNT = 3;       // temperature, setpoint request, top-up request
+static constexpr uint16_t REG_ROOM_OUTDOOR = 0xB3C4;        // pushed by the display (unused here)
+static constexpr uint16_t REG_ROOM_SETPOINT = 0xB3C5;       // °C, the controller's room setpoint
 static constexpr uint16_t REG_ROOM_TOP_UP_STATUS = 0xB3C6;  // 2 while a hot water top-up runs
 static constexpr uint16_t ROOM_TOP_UP_ACTIVE = 2;
 
@@ -324,8 +324,8 @@ void ThermiaItecEco::handle_frame_(const uint8_t *frame, size_t len) {
   }
 
   // A slave's reply to the display's last request. Replies carry no register address.
-  const bool reads = function == FUNCTION_READ_HOLDING || function == FUNCTION_READ_INPUT ||
-                     function == FUNCTION_READ_WRITE_MULTIPLE;
+  const bool reads =
+      function == FUNCTION_READ_HOLDING || function == FUNCTION_READ_INPUT || function == FUNCTION_READ_WRITE_MULTIPLE;
   if (reads && this->request_pending_ && this->request_.slave == slave && this->request_.function == function &&
       len == 5 + 2 * static_cast<size_t>(this->request_.count) && frame[2] == 2 * this->request_.count) {
     this->request_pending_ = false;

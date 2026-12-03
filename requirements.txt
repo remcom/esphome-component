@@ -1,6 +1,6 @@
-# Pinned so CI is reproducible; the components themselves support ESPHome >= 2026.10.0
-# (respeaker_lite >= 2026.11.0). Beta until 2026.11.0 is released: bump then.
-esphome==2026.11.0b4
+# Pinned so CI is reproducible; the components themselves support ESPHome >= 2026.12.0.
+# Beta until 2026.12.0 is released: bump then.
+esphome==2026.12.0b1
 # 3.10 renamed slave= to device_id=, which the integration tests use
 pymodbus>=3.10,<4.0
 pytest>=7.0

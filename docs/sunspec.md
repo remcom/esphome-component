@@ -18,7 +18,7 @@ Built for a **Solis single-phase inverter** bridged via an ESP32 (m5stack-atom, 
 - Stale-data detection: sensors that stop updating are reported as "not implemented" and the inverter state falls back to *Off*
 - Configurable port, unit address, and connection limit (up to 8 simultaneous clients)
 - Multiple server instances per device (one per port)
-- Requires ESPHome 2026.10.0 or newer. Compile-tested on ESP32 (ESP-IDF and Arduino), ESP8266 and RP2040 (Pico W); the server uses ESPHome's `socket` component, so other platforms it supports should work too
+- Requires ESPHome 2026.12.0 or newer. Compile-tested on ESP32 (ESP-IDF and Arduino), ESP8266 and RP2040 (Pico W); the server uses ESPHome's `socket` component, so other platforms it supports should work too
 
 ## Installation
 

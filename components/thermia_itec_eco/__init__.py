@@ -1,7 +1,7 @@
 import esphome.codegen as cg
 from esphome.components import sensor, uart
 import esphome.config_validation as cv
-from esphome.const import CONF_ID, CONF_TEMPERATURE, CONF_TIMEOUT
+from esphome.const import CONF_TEMPERATURE, CONF_TIMEOUT
 import esphome.final_validate as fv
 from esphome.types import ConfigType
 
@@ -40,7 +40,7 @@ CONFIG_SCHEMA = cv.All(
     )
     .extend(uart.UART_DEVICE_SCHEMA)
     .extend(cv.COMPONENT_SCHEMA),
-    cv.require_esphome_version(2026, 10, 0),
+    cv.require_esphome_version(2026, 12, 0),
 )
 
 
@@ -66,9 +66,9 @@ def require_room_sensor(*keys: str):
     def validator(config: ConfigType) -> None:
         if not any(key in config for key in keys):
             return
-        full_config = fv.full_config.get()
-        hub_path = full_config.get_path_for_id(config[CONF_THERMIA_ITEC_ECO_ID])[:-1]
-        if CONF_ROOM_SENSOR not in full_config.get_config_for_path(hub_path):
+        if CONF_ROOM_SENSOR not in fv.get_declaring_config(
+            config[CONF_THERMIA_ITEC_ECO_ID]
+        ):
             key = next(key for key in keys if key in config)
             raise cv.Invalid(
                 f"{key} needs room sensor emulation: add a {CONF_ROOM_SENSOR} block "
@@ -80,9 +80,7 @@ def require_room_sensor(*keys: str):
 
 
 async def to_code(config: ConfigType) -> None:
-    var = cg.new_Pvariable(config[CONF_ID])
-    await cg.register_component(var, config)
-    await uart.register_uart_device(var, config)
+    var = await uart.new_uart_component(config)
 
     cg.add(var.set_bus_timeout(config[CONF_BUS_TIMEOUT].total_milliseconds))
     if (room_config := config.get(CONF_ROOM_SENSOR)) is not None:

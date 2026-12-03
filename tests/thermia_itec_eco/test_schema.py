@@ -65,7 +65,9 @@ def test_uart_requirements_follow_room_sensor(thermia: ModuleType) -> None:
     """TX is required only with room sensor emulation."""
     calls: list[dict[str, object]] = []
 
-    def fake_final_validate(name: str, **kwargs: object) -> Callable[[ConfigType], None]:
+    def fake_final_validate(
+        name: str, **kwargs: object
+    ) -> Callable[[ConfigType], None]:
         calls.append(kwargs)
         return lambda config: None
 
@@ -107,7 +109,11 @@ def full_config(hub_config: ConfigType) -> Iterator[None]:
 
 @pytest.mark.parametrize(
     ("platform", "key"),
-    [("number", "room_setpoint"), ("button", "hot_water_top_up"), ("switch", "room_sensor")],
+    [
+        ("number", "room_setpoint"),
+        ("button", "hot_water_top_up"),
+        ("switch", "room_sensor"),
+    ],
 )
 def test_controls_need_room_sensor(
     thermia: ModuleType, platform: str, key: str

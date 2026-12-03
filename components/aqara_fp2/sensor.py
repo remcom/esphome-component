@@ -8,10 +8,7 @@ from esphome.const import (
     CONF_Y,
     DEVICE_CLASS_DISTANCE,
     DEVICE_CLASS_SPEED,
-    DEVICE_CLASS_TEMPERATURE,
     ENTITY_CATEGORY_DIAGNOSTIC,
-    STATE_CLASS_MEASUREMENT,
-    UNIT_CELSIUS,
     UNIT_DEGREES,
     UNIT_MILLIMETER,
 )
@@ -86,10 +83,7 @@ CONFIG_SCHEMA = cv.All(
                 icon=ICON_ACCOUNT_GROUP,
             ),
             cv.Optional(CONF_RADAR_TEMPERATURE): sensor.sensor_schema(
-                device_class=DEVICE_CLASS_TEMPERATURE,
-                unit_of_measurement=UNIT_CELSIUS,
-                state_class=STATE_CLASS_MEASUREMENT,
-                accuracy_decimals=0,
+                kind=sensor.TEMPERATURE, accuracy_decimals=0
             ),
             cv.Optional(CONF_TILT_ANGLE): sensor.sensor_schema(
                 unit_of_measurement=UNIT_DEGREES,

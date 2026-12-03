@@ -132,7 +132,7 @@ CONFIG_SCHEMA = cv.All(
     ).extend(cv.COMPONENT_SCHEMA),
     cv.has_at_most_one_key(CONF_POWER_LIMIT_NUMBER_ID, CONF_MODBUS_CONTROLLER_ID),
     _validate_phases,
-    cv.require_esphome_version(2026, 10, 0),
+    cv.require_esphome_version(2026, 12, 0),
 )
 
 

@@ -1,5 +1,4 @@
 # linux-only: host I2C is only supported on Linux (script/clang-tidy.sh skips this file elsewhere).
-# esphome>=2026.11.0
 substitutions:
   device_name: respeaker-lite-host
 

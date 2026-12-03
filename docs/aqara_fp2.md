@@ -20,7 +20,7 @@ external_components:
       - aqara_fp2
 ```
 
-Requires ESPHome 2026.10.0 or newer.
+Requires ESPHome 2026.12.0 or newer.
 
 ## Configuration
 

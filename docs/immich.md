@@ -18,7 +18,7 @@ external_components:
       - immich
 ```
 
-Requires ESPHome 2026.10.0 or newer.
+Requires ESPHome 2026.12.0 or newer.
 
 ## Configuration
 
@@ -117,8 +117,10 @@ the component (with a log message); the next successful photo clears it.
 
 ## Scope / Limitations
 
-- The search request is synchronous: it blocks the main loop until the Immich server answers, at
-  most for the `http_request` timeout. The photo download itself does not block.
+- The search request runs without blocking the main loop on ESP-IDF 5.5.3 or later, apart from the
+  DNS lookup and connection to a new host and the TLS handshake. On Arduino and older ESP-IDF versions
+  `http_request` still blocks until the server answers, at most for its timeout. The photo download
+  itself does not block.
 - The search response may be at most 4 KiB; that is several times what one asset without EXIF and
   people data takes.
 - Immich preview images are large (1440 px on the long side by default). Decoding them needs a lot

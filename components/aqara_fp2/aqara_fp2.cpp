@@ -1,5 +1,6 @@
 #include "aqara_fp2.h"
 #include "esphome/core/application.h"
+#include "esphome/core/gpio_pin.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 #include "esphome/core/progmem.h"
@@ -116,8 +117,7 @@ void FP2Component::perform_reset_() {
     return;
   }
   ESP_LOGD(TAG, "Resetting radar");
-  this->reset_pin_->setup();
-  this->reset_pin_->digital_write(false);
+  setup_output_pin(this->reset_pin_, false);
   this->set_timeout(RESET_PULSE_MS, [this]() { this->reset_pin_->digital_write(true); });
 }
 
@@ -851,7 +851,7 @@ void FP2Component::dump_config() {
 #endif
 #ifdef USE_EVENT
   if (this->movement_event_ != nullptr) {
-    ESP_LOGCONFIG(TAG, "  Movement event: '%s'", this->movement_event_->get_name().c_str());
+    ESP_LOGCONFIG(TAG, "  Movement event: '%s'", LOG_STR_ARG(this->movement_event_->get_log_name()));
   }
 #endif
 #ifdef USE_SWITCH

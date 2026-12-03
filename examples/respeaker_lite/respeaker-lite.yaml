@@ -3,7 +3,7 @@
 #
 # Copy this file into your ESPHome config directory, put wifi_ssid,
 # wifi_password and api_encryption_key in secrets.yaml, and install
-# (ESPHome 2026.11 or newer). Everything else comes from
+# (ESPHome 2026.12 or newer). Everything else comes from
 # respeaker-lite-base.yaml in remcom/esphome-component.
 # =============================================================================
 

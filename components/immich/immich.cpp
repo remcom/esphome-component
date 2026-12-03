@@ -3,7 +3,6 @@
 #include <cstring>
 
 #include "esphome/core/application.h"
-#include "esphome/core/hal.h"
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 
@@ -38,8 +37,9 @@ void Immich::setup() {
   this->filter_[0]["id"] = true;
 
   this->image_->add_request_header("x-api-key", this->api_key_);
-  // Idle until the immich.start action is called.
+  // Idle until the immich.start action is called; loop() only runs while a search request is in flight.
   this->stop_poller();
+  this->disable_loop();
 }
 
 void Immich::update() { this->show_next_(); }
@@ -59,68 +59,100 @@ void Immich::stop() {
   this->stop_poller();
 }
 
-// The search request blocks the main loop until it completes, for at most the
-// http_request timeout. The image itself is downloaded by online_image in its loop().
+// The search request runs from loop() without blocking it (on ESP-IDF 5.5.3 or later; elsewhere
+// http_request may still block while connecting). The image itself is downloaded by online_image.
 void Immich::show_next_() {
   if (this->is_failed())
     return;
+  if (this->container_ != nullptr) {
+    ESP_LOGD(TAG, "Previous search still running, skipping");
+    return;
+  }
   if (this->image_->is_decoding()) {
     ESP_LOGD(TAG, "Previous image still loading, skipping");
     return;
   }
 
-  ESP_LOGD(TAG, "POST %s body %s", this->search_url_, this->search_body_.c_str());
-  auto container = this->parent_->post(this->search_url_, this->search_body_, this->headers_);
-  if (container == nullptr) {
+  ESP_LOGD(TAG, "POST %s body %s", this->search_url_, this->search_body_);
+  this->container_ = this->parent_->begin(this->search_url_, "POST", std::string(this->search_body_), this->headers_,
+                                          {}, this->parent_->get_timeout());
+  if (this->container_ == nullptr) {
     ESP_LOGW(TAG, "Request to Immich server failed");
     this->status_set_warning();
     return;
   }
-  if (!http_request::is_success(container->status_code)) {
-    ESP_LOGW(TAG, "Immich server returned HTTP status %d", container->status_code);
-    container->end();
-    this->status_set_warning();
+  this->reading_ = false;
+  this->enable_loop();
+}
+
+void Immich::loop() {
+  if (this->container_ == nullptr) {
+    this->disable_loop();
     return;
   }
-
-  size_t capacity = container->content_length;
-  if (capacity == 0 || capacity > MAX_RESPONSE_SIZE)
-    capacity = MAX_RESPONSE_SIZE;
-
-  size_t read_index = 0;
-  bool complete = false;
-  uint32_t last_data_time = millis();
-  const uint32_t timeout = this->parent_->get_timeout();
-  while (read_index < capacity) {
-    int read_or_error = container->read(this->response_buf_ + read_index, std::min<size_t>(capacity - read_index, 512));
-    App.feed_wdt();
-    yield();
-    auto result =
-        http_request::http_read_loop_result(read_or_error, last_data_time, timeout, container->is_read_complete());
-    if (result == http_request::HttpReadLoopResult::RETRY)
-      continue;
-    if (result == http_request::HttpReadLoopResult::COMPLETE)
-      complete = true;
-    if (result != http_request::HttpReadLoopResult::DATA)
-      break;  // COMPLETE, ERROR, or TIMEOUT
-    read_index += read_or_error;
+  const uint32_t now = App.get_loop_component_start_time();
+  if (!this->reading_) {
+    const auto progress = this->container_->poll();
+    if (progress == http_request::HttpRequestProgress::HTTP_REQUEST_PROGRESS_PENDING)
+      return;
+    if (progress == http_request::HttpRequestProgress::HTTP_REQUEST_PROGRESS_FAILED) {
+      ESP_LOGW(TAG, "Request to Immich server failed");
+      this->finish_request_(false);
+      return;
+    }
+    if (!http_request::is_success(this->container_->status_code)) {
+      ESP_LOGW(TAG, "Immich server returned HTTP status %d", this->container_->status_code);
+      this->finish_request_(false);
+      return;
+    }
+    size_t capacity = this->container_->content_length;
+    if (capacity == 0 || capacity > MAX_RESPONSE_SIZE)
+      capacity = MAX_RESPONSE_SIZE;
+    this->response_capacity_ = capacity;
+    this->response_len_ = 0;
+    this->last_data_ms_ = now;
+    this->reading_ = true;
   }
-  complete = complete || container->is_read_complete();
-  container->end();
 
-  if (!complete) {
-    if (read_index >= MAX_RESPONSE_SIZE) {
+  if (this->container_->is_read_complete()) {
+    this->finish_request_(true);
+    return;
+  }
+  if (this->response_len_ >= this->response_capacity_) {
+    if (this->response_len_ >= MAX_RESPONSE_SIZE) {
       ESP_LOGW(TAG, "Search response is larger than %zu bytes", MAX_RESPONSE_SIZE);
     } else {
-      ESP_LOGW(TAG, "Search response incomplete (%zu bytes read)", read_index);
+      ESP_LOGW(TAG, "Search response longer than its Content-Length");
     }
+    this->finish_request_(false);
+    return;
+  }
+  const int len = this->container_->read_available(this->response_buf_ + this->response_len_,
+                                                   this->response_capacity_ - this->response_len_);
+  if (len > 0) {
+    this->response_len_ += len;
+    this->last_data_ms_ = now;
+  } else if (len < 0 || now - this->last_data_ms_ >= this->parent_->get_timeout()) {
+    ESP_LOGW(TAG, "Search response incomplete (%zu bytes read)", this->response_len_);
+    this->finish_request_(false);
+  }
+}
+
+void Immich::finish_request_(bool ok) {
+  this->container_->end();
+  this->container_ = nullptr;
+  this->disable_loop();
+  if (!ok) {
     this->status_set_warning();
     return;
   }
+  this->show_asset_();
+}
 
+void Immich::show_asset_() {
   JsonDocument doc(json::heap_json_allocator());
   DeserializationError err =
-      deserializeJson(doc, this->response_buf_, read_index, DeserializationOption::Filter(this->filter_));
+      deserializeJson(doc, this->response_buf_, this->response_len_, DeserializationOption::Filter(this->filter_));
   if (err) {
     ESP_LOGW(TAG, "Failed to parse search response: %s", err.c_str());
     this->status_set_warning();

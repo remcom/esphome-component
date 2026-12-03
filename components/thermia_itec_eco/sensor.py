@@ -3,16 +3,10 @@ from esphome.components import sensor
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_ID,
-    DEVICE_CLASS_CURRENT,
-    DEVICE_CLASS_FREQUENCY,
     DEVICE_CLASS_PRESSURE,
-    DEVICE_CLASS_TEMPERATURE,
     ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
-    UNIT_AMPERE,
     UNIT_CELSIUS,
-    UNIT_HERTZ,
-    UNIT_PERCENT,
     UNIT_REVOLUTIONS_PER_MINUTE,
 )
 from esphome.types import ConfigType
@@ -36,11 +30,7 @@ ICON_VALVE = "mdi:valve"
 
 def _temperature(decimals: int = 0, **kwargs) -> cv.Schema:
     return sensor.sensor_schema(
-        device_class=DEVICE_CLASS_TEMPERATURE,
-        unit_of_measurement=UNIT_CELSIUS,
-        state_class=STATE_CLASS_MEASUREMENT,
-        accuracy_decimals=decimals,
-        **kwargs,
+        kind=sensor.TEMPERATURE, accuracy_decimals=decimals, **kwargs
     )
 
 
@@ -119,21 +109,12 @@ SENSORS: dict[str, tuple[str, cv.Schema]] = {
     "compressor_frequency": (
         "SENSOR_TYPE_COMPRESSOR_FREQUENCY",
         sensor.sensor_schema(
-            device_class=DEVICE_CLASS_FREQUENCY,
-            unit_of_measurement=UNIT_HERTZ,
-            state_class=STATE_CLASS_MEASUREMENT,
-            accuracy_decimals=0,
-            icon=ICON_HEAT_PUMP,
+            kind=sensor.FREQUENCY, accuracy_decimals=0, icon=ICON_HEAT_PUMP
         ),
     ),
     "compressor_current": (
         "SENSOR_TYPE_COMPRESSOR_CURRENT",
-        sensor.sensor_schema(
-            device_class=DEVICE_CLASS_CURRENT,
-            unit_of_measurement=UNIT_AMPERE,
-            state_class=STATE_CLASS_MEASUREMENT,
-            accuracy_decimals=1,
-        ),
+        sensor.sensor_schema(kind=sensor.CURRENT, accuracy_decimals=1),
     ),
     "outdoor_fan_speed": (
         "SENSOR_TYPE_OUTDOOR_FAN_SPEED",
@@ -156,12 +137,7 @@ SENSORS: dict[str, tuple[str, cv.Schema]] = {
     ),
     "circulation_pump_speed": (
         "SENSOR_TYPE_CIRCULATION_PUMP_SPEED",
-        sensor.sensor_schema(
-            unit_of_measurement=UNIT_PERCENT,
-            state_class=STATE_CLASS_MEASUREMENT,
-            accuracy_decimals=0,
-            icon=ICON_PUMP,
-        ),
+        sensor.sensor_schema(kind=sensor.PERCENT, icon=ICON_PUMP),
     ),
     "heating_curve": ("SENSOR_TYPE_HEATING_CURVE", _setting()),
     "heating_curve_min": ("SENSOR_TYPE_HEATING_CURVE_MIN", _setting(UNIT_CELSIUS)),

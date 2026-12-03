@@ -1,7 +1,7 @@
 esphome:
   name: ${device_name}
 
-rp2040:
+rp2:
   board: rpipicow
 
 wifi:

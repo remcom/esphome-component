@@ -6,6 +6,8 @@
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 
+#include <memory>
+
 namespace esphome::immich {
 
 /**
@@ -28,6 +30,7 @@ class Immich : public PollingComponent, public Parented<http_request::HttpReques
         search_body_(search_body) {}
 
   void setup() override;
+  void loop() override;
   void update() override;
   void dump_config() override;
 
@@ -42,21 +45,30 @@ class Immich : public PollingComponent, public Parented<http_request::HttpReques
 
  protected:
   void show_next_();
+  /// End the search request; on success pick an asset from the response and load it.
+  void finish_request_(bool ok);
+  void show_asset_();
 
   online_image::OnlineImage *image_;
   const char *base_url_;
   const char *search_url_;
   const char *api_key_;
   const char *album_id_;
-  // post() takes the body as std::string, so keep one copy instead of building it per request
-  std::string search_body_;
+  const char *search_body_;
   std::vector<http_request::Header> headers_;
   // Reserved in setup() for the full thumbnail URL, so building it does not reallocate
   std::string asset_url_;
   size_t asset_url_prefix_len_{0};
   uint8_t *response_buf_{nullptr};
+  // The search request in flight, advanced from loop(); nullptr when idle
+  std::shared_ptr<http_request::HttpContainer> container_;
+  size_t response_len_{0};
+  size_t response_capacity_{0};
+  uint32_t last_data_ms_{0};
   JsonDocument filter_;
   bool running_{false};
+  // Response headers received; the body is being read
+  bool reading_{false};
 };
 
 template<typename... Ts> class StartAction final : public Action<Ts...> {

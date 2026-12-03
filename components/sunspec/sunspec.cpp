@@ -286,7 +286,7 @@ void SunspecComponent::dump_config() {
   bool write_back = false;
 #ifdef USE_SUNSPEC_POWER_LIMIT_NUMBER
   if (this->power_limit_number_ != nullptr) {
-    ESP_LOGCONFIG(TAG, "  Power limit write-back: number '%s'", this->power_limit_number_->get_name().c_str());
+    ESP_LOGCONFIG(TAG, "  Power limit write-back: number '%s'", LOG_STR_ARG(this->power_limit_number_->get_log_name()));
     write_back = true;
   }
 #endif
@@ -483,7 +483,7 @@ void SunspecComponent::check_stale_slots_() {
     this->slot_fresh_[slot] = false;
     this->update_slot_(slot);  // fresh_state_() now returns NaN -> "not implemented"
     ESP_LOGW(TAG, "Sensor '%s' has not updated for %" PRIu32 " ms; reporting as not implemented",
-             this->sensors_[slot]->get_name().c_str(), this->stale_timeout_ms_);
+             LOG_STR_ARG(this->sensors_[slot]->get_log_name()), this->stale_timeout_ms_);
   }
 }
 

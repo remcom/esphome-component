@@ -132,7 +132,7 @@ CONFIG_SCHEMA = cv.All(
     )
     .extend(cv.COMPONENT_SCHEMA)
     .extend(i2c.i2c_device_schema(I2C_ADDRESS)),
-    cv.require_esphome_version(2026, 11, 0),
+    cv.require_esphome_version(2026, 12, 0),
 )
 
 

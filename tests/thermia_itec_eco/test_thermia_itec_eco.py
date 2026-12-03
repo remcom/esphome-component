@@ -71,7 +71,9 @@ def fc16_request(slave: int, start: int, values: list[int]) -> bytes:
 
 
 def room_sensor_poll(outdoor: int = 5, setpoint: int = 20, top_up: int = 0) -> bytes:
-    return fc23_request(ROOM_SENSOR, 0xB3B0, 3, 0xB3C4, [outdoor & 0xFF, setpoint, top_up])
+    return fc23_request(
+        ROOM_SENSOR, 0xB3B0, 3, 0xB3C4, [outdoor & 0xFF, setpoint, top_up]
+    )
 
 
 class FakeBus:
@@ -265,7 +267,11 @@ def test_controller_values(bus: FakeBus) -> None:
 
 def test_outdoor_unit_values(bus: FakeBus) -> None:
     unit = [0] * 22
-    unit[0], unit[1], unit[8] = 301, 352, 245  # condenser in/out (0.1 °C), high pressure (0.1 bar)
+    unit[0], unit[1], unit[8] = (
+        301,
+        352,
+        245,
+    )  # condenser in/out (0.1 °C), high pressure (0.1 bar)
     unit[2:7] = [280, 612, -35, -42, 503]  # refrigerant temperatures, 0.1 °C
     unit[10] = 450  # outdoor unit target, 0.1 °C
     unit[11], unit[13], unit[14], unit[16] = 42, 63, 610, 320  # Hz, 0.1 A, rpm, steps
@@ -353,7 +359,9 @@ def test_setpoint_request(emulating: FakeBus) -> None:
 def test_setpoint_request_gives_up(emulating: FakeBus) -> None:
     emulating.poll_room_sensor(setpoint=20)
     api("number", "Room setpoint request", 24)
-    requests = [parse_reply(emulating.poll_room_sensor(setpoint=20))[1] for _ in range(7)]
+    requests = [
+        parse_reply(emulating.poll_room_sensor(setpoint=20))[1] for _ in range(7)
+    ]
     assert requests == [24] * 5 + [0, 0]
     emulating.wait_log(r"Controller did not adopt room setpoint 24")
     # The number shows the controller's setpoint again.
@@ -389,7 +397,9 @@ def test_garbage_and_split_frames(bus: FakeBus) -> None:
     bus.send(reply[10:])
     bus.wait_log(r"'Supply temperature' >> 27 ")
     bus.wait_log(r"'Outdoor temperature' >> 3 ")
-    assert not any("'Supply temperature' >> " in line and ">> 27 " not in line for line in bus.log)
+    assert not any(
+        "'Supply temperature' >> " in line and ">> 27 " not in line for line in bus.log
+    )
 
 
 def test_bus_timeout(bus: FakeBus) -> None:
@@ -399,9 +409,13 @@ def test_bus_timeout(bus: FakeBus) -> None:
     )
     bus.wait_log(r"'Supply temperature' >> 33 ")
     start = len(bus.log)
-    bus.wait_log(r"No valid frame from the heat pump", timeout=BUS_TIMEOUT_S + 2, start=start)
+    bus.wait_log(
+        r"No valid frame from the heat pump", timeout=BUS_TIMEOUT_S + 2, start=start
+    )
     bus.wait_log(r"'Supply temperature' >> nan", start=start)
-    bus.wait_log(r"'Hot water valve' >> UNKNOWN|'Hot water valve' >> unknown", start=start)
+    bus.wait_log(
+        r"'Hot water valve' >> UNKNOWN|'Hot water valve' >> unknown", start=start
+    )
 
     bus.send(room_sensor_poll())
     bus.wait_log(r"Receiving heat pump data again", start=start)

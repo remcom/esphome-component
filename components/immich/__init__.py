@@ -38,7 +38,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Required(CONF_IMAGE_ID): cv.use_id(OnlineImage),
         }
     ).extend(cv.polling_component_schema("30s")),
-    cv.require_esphome_version(2026, 10, 0),
+    cv.require_esphome_version(2026, 12, 0),
 )
 
 

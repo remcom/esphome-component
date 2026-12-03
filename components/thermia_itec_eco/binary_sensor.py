@@ -68,6 +68,4 @@ async def to_code(config: ConfigType) -> None:
     for key, (sensor_type, _) in BINARY_SENSORS.items():
         if (sensor_config := config.get(key)) is not None:
             sens = await binary_sensor.new_binary_sensor(sensor_config)
-            cg.add(
-                hub.set_binary_sensor(getattr(BinarySensorType, sensor_type), sens)
-            )
+            cg.add(hub.set_binary_sensor(getattr(BinarySensorType, sensor_type), sens))

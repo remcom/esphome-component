@@ -1,4 +1,3 @@
-# esphome>=2026.11.0
 # Only the hub: no firmware, entities or microphone
 substitutions:
   device_name: respeaker-lite-min-esp32-idf

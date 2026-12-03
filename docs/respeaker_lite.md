@@ -19,6 +19,11 @@ Ported from [formatBCE/Respeaker-Lite-ESPHome-integration](https://github.com/fo
 
 - wake words `okay_nabu`, `hey_jarvis` and `hey_mycroft` with a sensitivity select, and "stop" to end a
   ringing timer or a long answer
+- wake word verification by Home Assistant, as on the Voice PE: when Home Assistant asks for wake word
+  audio, the device sends the 1.5 s around a detection and Home Assistant accepts or rejects the wake
+  word. The cutoffs then drop (0.5/0.4/0.3 per sensitivity; not while a timer rings), the LED lights at
+  once and turns off on a rejection, no wake sound plays (the command can follow the wake word), and the
+  music is ducked only after Home Assistant accepts. Needs ESPHome 2026.12 or newer.
 - voice assistant with timers (the timer rings until stopped, at most 15 minutes)
 - media player for Home Assistant and [Sendspin](https://www.sendspin-audio.com) (Music Assistant
   multi-room, with pairing code; 24-bit FLAC/PCM, set `media_bits_per_sample: "16"` to save RAM),
@@ -70,7 +75,7 @@ external_components:
       - respeaker_lite
 ```
 
-Requires ESPHome 2026.11.0 or newer and an ESP32 (the ReSpeaker Lite has a XIAO ESP32-S3).
+Requires ESPHome 2026.12.0 or newer and an ESP32 (the ReSpeaker Lite has a XIAO ESP32-S3).
 
 ## Configuration
 

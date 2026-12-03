@@ -1,6 +1,7 @@
 #include "respeaker_lite.h"
 
 #include "esphome/core/application.h"
+#include "esphome/core/gpio_pin.h"
 #include "esphome/core/log.h"
 
 #include <algorithm>
@@ -25,10 +26,8 @@ static uint32_t elapsed_ms(uint32_t now, uint32_t since) {
 
 void RespeakerLite::setup() {
   // Reset the XMOS (active high) and give it time to boot
-  this->reset_pin_->setup();
-  this->reset_pin_->digital_write(true);
-  delay(1);
-  this->reset_pin_->digital_write(false);
+  setup_output_pin(this->reset_pin_, false);
+  pulse_pin(this->reset_pin_, true, 1000);
   this->set_timeout(BOOT_DELAY_MS, [this]() { this->check_version_after_boot_(); });
 }
 

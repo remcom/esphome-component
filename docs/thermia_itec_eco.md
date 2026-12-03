@@ -30,7 +30,7 @@ external_components:
       - thermia_itec_eco
 ```
 
-Requires ESPHome 2026.10.0 or newer.
+Requires ESPHome 2026.12.0 or newer.
 
 ### Hardware
 

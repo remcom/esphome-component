@@ -156,7 +156,7 @@ CONFIG_SCHEMA = cv.All(
     )
     .extend(uart.UART_DEVICE_SCHEMA)
     .extend(cv.COMPONENT_SCHEMA),
-    cv.require_esphome_version(2026, 10, 0),
+    cv.require_esphome_version(2026, 12, 0),
 )
 
 
@@ -185,14 +185,13 @@ async def to_code(config: ConfigType) -> None:
         for zone in zones:
             cg.add(var.add_zone(zone[CONF_GRID], zone[CONF_SENSITIVITY]))
 
+    # Not uart.new_uart_component(): it awaits before the zones above could be added
     await cg.register_component(var, config)
     await uart.register_uart_device(var, config)
 
     if (accel_config := config.get(CONF_ACCEL)) is not None:
         cg.add_define("USE_AQARA_FP2_ACCEL")
-        accel = cg.new_Pvariable(accel_config[CONF_ID])
-        await cg.register_component(accel, accel_config)
-        await i2c.register_i2c_device(accel, accel_config)
+        accel = await i2c.new_i2c_component(accel_config)
         cg.add(var.set_accel(accel))
     if (reset_pin := config.get(CONF_RESET_PIN)) is not None:
         cg.add(var.set_reset_pin(await cg.gpio_pin_expression(reset_pin)))
