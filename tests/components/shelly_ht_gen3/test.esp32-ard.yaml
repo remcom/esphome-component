@@ -1,0 +1,6 @@
+substitutions:
+  device_name: shelly-ht-gen3-esp32-ard
+
+packages:
+  base: !include ../common/esp32-ard.yaml
+  shelly_ht_gen3: !include common.yaml

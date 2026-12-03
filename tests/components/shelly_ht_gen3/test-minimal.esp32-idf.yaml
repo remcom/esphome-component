@@ -1,0 +1,24 @@
+# Without battery, time, icons, OTA or deep sleep
+substitutions:
+  device_name: shelly-ht-gen3-minimal
+
+packages:
+  base: !include ../common/esp32-idf.yaml
+
+i2c:
+  sda: GPIO21
+  scl: GPIO22
+
+sensor:
+  - platform: template
+    id: temperature
+    lambda: return 21.5;
+  - platform: template
+    id: humidity
+    lambda: return 48;
+
+shelly_ht_gen3:
+  reset_pin: GPIO25
+  busy_pin: GPIO26
+  temperature_sensor: temperature
+  humidity_sensor: humidity

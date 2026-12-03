@@ -1,0 +1,85 @@
+i2c:
+  id: i2c_bus
+  sda: GPIO21
+  scl: GPIO22
+
+time:
+  - platform: sntp
+    id: time_now
+
+deep_sleep:
+  id: deep_sleep_control
+  run_duration: 30s
+  sleep_duration: 15min
+
+ota:
+  - platform: esphome
+
+sensor:
+  - platform: sht3xd
+    address: 0x44
+    update_interval: 2s
+    temperature:
+      id: ht_temperature
+      name: Temperature
+    humidity:
+      id: ht_humidity
+      name: Humidity
+  - platform: wifi_signal
+    id: wifi_signal_db
+    name: Wi-Fi signal
+  - platform: adc
+    id: battery_adc
+    pin: GPIO34
+    attenuation: 12db
+    update_interval: never
+    internal: true
+  - platform: shelly_ht_gen3
+    battery_voltage:
+      name: Battery voltage
+    battery_level:
+      name: Battery
+
+output:
+  - platform: gpio
+    id: battery_power_enable
+    pin: GPIO18
+
+binary_sensor:
+  - platform: gpio
+    id: battery_presence
+    internal: true
+    pin: GPIO5
+  - platform: template
+    id: heating_on
+  - platform: shelly_ht_gen3
+    external_power:
+      name: External power
+
+shelly_ht_gen3:
+  id: ht
+  reset_pin: GPIO25
+  busy_pin: GPIO26
+  enable_pin: GPIO27
+  temperature_sensor: ht_temperature
+  humidity_sensor: ht_humidity
+  wifi_signal_sensor: wifi_signal_db
+  time_id: time_now
+  font: classic
+  time_format: 12h
+  am_pm_indicator: leading_zero
+  wifi_update_every: 0
+  full_update_every: 96
+  icons:
+    heating: heating_on
+  battery:
+    adc_sensor: battery_adc
+    presence_sensor: battery_presence
+    power_enable: battery_power_enable
+    divider: 3
+  on_update:
+    - lambda: |-
+        id(ht).show_text_clock("    ");
+        id(ht).show_colon(false);
+  on_ready:
+    - deep_sleep.enter: deep_sleep_control

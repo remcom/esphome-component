@@ -12,6 +12,7 @@ A monorepo of ESPHome external components. Each component lives in `components/<
 | `grid_meter` | Emulates a Carlo Gavazzi EM24 Ethernet meter over Modbus TCP so a Victron Cerbo GX can use a DSMR P1 smart meter as a grid meter |
 | `immich` | Slideshow of random photos from an Immich album, loaded into an `online_image` |
 | `respeaker_lite` | XMOS XU316 of the Seeed ReSpeaker Lite over I2C: firmware DFU, mic mute state, speaker mute; example voice satellite in `examples/respeaker_lite/` |
+| `shelly_ht_gen3` | Shelly H&T Gen3: UC8119 segment e-paper over I2C (temperature, humidity, clock, icons), battery measurement, deep sleep support |
 | `sunspec` | SunSpec Modbus TCP server for a solar inverter, with power-limit write-back over RS485 Modbus |
 | `thermia_itec_eco` | Thermia iTec Eco heat pump: passive decoder of its internal RS485 bus, optional Modbus room sensor emulation (room temperature, setpoint request, hot water top-up) |
 
@@ -23,6 +24,7 @@ components/
   grid_meter/        # __init__.py, grid_meter.h, grid_meter.cpp
   immich/            # __init__.py, immich.h, immich.cpp
   respeaker_lite/    # __init__.py, respeaker_lite.h/.cpp, binary_sensor.py, text_sensor.py
+  shelly_ht_gen3/    # __init__.py, shelly_ht_gen3.h/.cpp (hub), uc8119.h/.cpp (panel), seg7_font.h, entity platforms
   sunspec/           # __init__.py, sunspec.h, sunspec.cpp
   thermia_itec_eco/  # __init__.py, thermia_itec_eco.h/.cpp, entity platforms
 firmware/
@@ -32,6 +34,7 @@ docs/
   grid_meter.md
   immich.md
   respeaker_lite.md
+  shelly_ht_gen3.md
   sunspec.md
   thermia_itec_eco.md
 examples/
@@ -42,6 +45,7 @@ tests/
   grid_meter/        # test_schema.py, test_grid_meter.py
   immich/            # test_schema.py
   respeaker_lite/    # test_schema.py
+  shelly_ht_gen3/    # test_schema.py
   sunspec/           # test_schema.py, test_sunspec.py
   thermia_itec_eco/  # test_schema.py, test_thermia_itec_eco.py (fake bus on a pseudo-terminal + native API), itec_eco5_capture.log
   components/        # ESPHome compile-test configs (ESPHome's tests/components layout)
@@ -78,7 +82,7 @@ Minimum ESPHome version is 2026.12.0 for every component (`cv.require_esphome_ve
 
 ## Licensing
 
-Same dual license as ESPHome (see `LICENSE`): C/C++ files (`.c`, `.cpp`, `.h`, `.hpp`, `.tcc`, `.ino`) are GPLv3, Python and everything else is MIT. Exception: third-party binaries in `firmware/` (Seeed's XMOS firmware for `respeaker_lite`, see `firmware/respeaker_lite/README.md`) keep their authors' terms.
+Same dual license as ESPHome (see `LICENSE`): C/C++ files (`.c`, `.cpp`, `.h`, `.hpp`, `.tcc`, `.ino`) are GPLv3, Python and everything else is MIT. Code ported from MIT projects keeps their notice (`shelly_ht_gen3`: oxynatOr's MIT text in `docs/shelly_ht_gen3.md`, pointer in the headers). Exception: third-party binaries in `firmware/` (Seeed's XMOS firmware for `respeaker_lite`, see `firmware/respeaker_lite/README.md`) keep their authors' terms.
 
 ## ESPHome Component Standards
 
@@ -116,7 +120,7 @@ Follow https://github.com/esphome/esphome/blob/dev/AGENTS.md. Key rules for all 
 
 ### Platform support
 
-`grid_meter` and `sunspec` use ESPHome's `socket` component, so they are not tied to ESP32. CI compile-tests them on ESP32 (ESP-IDF and Arduino), ESP8266, RP2040 (Pico W) and host. `aqara_fp2` targets the FP2's ESP32 and is compile-tested on ESP32 (ESP-IDF and Arduino) and host (radar only: host I2C is Linux-only, and the host UART cannot run 890000 baud, so the baud-rate check is skipped on host). `respeaker_lite` is compile-tested on ESP32 (ESP-IDF and Arduino) and host (`test.host.yaml` is `# linux-only`, host I2C). `thermia_itec_eco` is compile-tested on ESP32 (ESP-IDF and Arduino) and host; the transceiver direction pin is the UART's `flow_control_pin` (ESP32 only). `immich` is compile-tested on ESP32 (ESP-IDF and Arduino) only: `image:` requires a display, so it has no host config and `script/clang-tidy.sh` does not cover it.
+`grid_meter` and `sunspec` use ESPHome's `socket` component, so they are not tied to ESP32. CI compile-tests them on ESP32 (ESP-IDF and Arduino), ESP8266, RP2040 (Pico W) and host. `aqara_fp2` targets the FP2's ESP32 and is compile-tested on ESP32 (ESP-IDF and Arduino) and host (radar only: host I2C is Linux-only, and the host UART cannot run 890000 baud, so the baud-rate check is skipped on host). `respeaker_lite` is compile-tested on ESP32 (ESP-IDF and Arduino) and host (`test.host.yaml` is `# linux-only`, host I2C). `shelly_ht_gen3` targets the H&T's ESP32-C3 and is compile-tested on ESP32 (ESP-IDF and Arduino) and host (`test.host.yaml` is `# linux-only`, host I2C). `thermia_itec_eco` is compile-tested on ESP32 (ESP-IDF and Arduino) and host; the transceiver direction pin is the UART's `flow_control_pin` (ESP32 only). `immich` is compile-tested on ESP32 (ESP-IDF and Arduino) only: `image:` requires a display, so it has no host config and `script/clang-tidy.sh` does not cover it.
 
 ---
 
@@ -277,3 +281,20 @@ Thermia iTec Eco heat pump (Danfoss DHP-AQ controller) on its internal RS485 bus
 - Compiled only when configured (`USE_THERMIA_ITEC_ECO_ROOM_SENSOR`); only then is TX required. Reply `0A 17 06 <temp ×10> <setpoint request> <top-up request> CRC` to the 0x0A poll, sent from `loop()` after the poll was parsed and only if nothing else arrived since (display waits ~145 ms), with the 3.5-character frame gap (`FRAME_GAP_US`) since the last received byte.
 - No reply when the `room_sensor` switch is off (default `RESTORE_DEFAULT_OFF`; without the switch the emulation is always on), when the input sensor is NaN, outside 0–40 °C or older than `room_sensor.timeout` (default 1 h), or after another room sensor answered (`peer_detected_`, warning, until reboot). Our own reply echoed by the transceiver is recognised (`last_reply_`) and not taken for another sensor.
 - Setpoint request (@46001, whole °C, 10–30): repeated until the display pushes the same value in 0xB3C5, at most `MAX_SETPOINT_REPLIES` (5) replies. The number entity shows 0xB3C5 except while a request is pending. Top-up (@46002 = 1) is one-shot; 0xB3C6 = 2 while it runs.
+
+---
+
+## Component: `shelly_ht_gen3`
+
+Shelly H&T Gen3 (ESP32-C3, SHT31, UC8119 segment e-paper over I2C at 0x50, 4× AA / USB-C). Reworked (not a copy) from oxynatOr's `shelly_ht_display` and `uc8119` (MIT): merged into one component because components here must not depend on each other, non-blocking refresh, new config layout. Keep the "Changes from the original" list in `docs/shelly_ht_gen3.md` current. Siekoo font dropped (CC-BY-NC-ND-4.0, no modified copies; user's decision): fonts are `seg7alpha` (default) and `classic` in `seg7_font.h`.
+
+### How it works
+
+- `ShellyHTGen3` (`PollingComponent` + `I2CDevice`, constructor: reset pin, busy pin, temperature and humidity sensors) owns `UC8119` (plain class, writes through the hub's `I2CDevice`). The hub builds the framebuffer (`check_and_update_()`, only when something shown changed) and commits it.
+- `UC8119` runs refreshes as a list of `PanelOp` steps (COMMAND / WAIT_BUSY / DELAY / ENABLE / RESET, max `MAX_PANEL_OPS`) advanced by `step()` from the hub's `loop()`; `loop()` is disabled when idle. A commit while busy sets `commit_pending_`. `finish()` runs the steps blocking: only for OTA screens (an `ota::OTAGlobalStateListener`, registered via `ota.request_ota_state_listeners()`), since the OTA holds the loop.
+- Cold boot: power-on, and the first commit is a full refresh (clear, white, content). Deep sleep: `teardown()` finishes the refresh, saves `committed_fb_` to RTC memory (`PanelRtcState`) and powers the panel off (POF, enable low); the next wake sends it as the old framebuffer (reg 0x1C) for a differential refresh. `on_powerdown()` cuts power if teardown did not finish; an interrupted refresh (or any I2C error / busy timeout, which also sets a warning) invalidates the RTC copy so the next wake does a full refresh.
+- Full refresh: requested, every `full_update_every` commits (count kept in RTC), or `ghost_clear_interval` awake.
+- Deep sleep mode is `USE_DEEP_SLEEP` minus USB (battery presence off). `wifi_update_every` > 0: wakes that are not every Nth (nor a button wake, `deep_sleep::get_wakeup_cause()`) disable Wi-Fi in `setup()` and redraw with the reading cached in RTC (`DisplayRtcState`); `on_ready` fires once the panel is idle.
+- Battery (`battery:` block, `USE_SHELLY_HT_GEN3_BATTERY`): references an ADC `VoltageSampler`, a presence binary sensor and a `BinaryOutput`; divider powered, sampled after `BATTERY_SETTLE_MS` via `set_timeout`, powered off. Entities `battery_voltage`, `battery_level` (sensor) and `external_power` (binary_sensor) need it (`require_battery()` final validator).
+- Icons (`icons:` block, `Icon` enum) default: frost below 3 °C, globe while Wi-Fi is connected.
+- Device configs (`../esphomedevices/common/shelly-ht-gen3.yaml`) end each Wi-Fi wake from YAML (`api.connected`, reading, 2 s, `deep_sleep.enter`) and keep `deep_sleep.prevent` on OTA begin and on USB.
