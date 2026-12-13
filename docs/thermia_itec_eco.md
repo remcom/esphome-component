@@ -30,7 +30,10 @@ external_components:
       - thermia_itec_eco
 ```
 
-Requires ESPHome 2026.12.0 or newer.
+Requires ESPHome 2026.12.0 or newer. ESPHome 2026.12 stores small settings on the ESP32 as
+single NVS entries, and going back to an older ESPHome resets them (esphome#22127): after such a
+downgrade the `room_sensor` switch starts from its restore default (off), so the emulation stays
+off until you turn it on again.
 
 ### Hardware
 
