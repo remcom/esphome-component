@@ -107,6 +107,13 @@ enum class DfuPhase : uint8_t {
  * and mutes or unmutes the speaker amplifier.
  */
 class RespeakerLite : public Component, public i2c::I2CDevice {
+#ifdef USE_BINARY_SENSOR
+  SUB_BINARY_SENSOR(mic_mute)
+#endif
+#ifdef USE_TEXT_SENSOR
+  SUB_TEXT_SENSOR(firmware_version)
+#endif
+
  public:
   explicit RespeakerLite(GPIOPin *reset_pin) : reset_pin_(reset_pin) {}
 
@@ -127,14 +134,6 @@ class RespeakerLite : public Component, public i2c::I2CDevice {
   void set_auto_update_min_version(uint8_t major, uint8_t minor, uint8_t patch) {
     this->auto_update_min_version_ = encode_uint24(major, minor, patch);
   }
-#ifdef USE_BINARY_SENSOR
-  void set_mic_mute_binary_sensor(binary_sensor::BinarySensor *sensor) { this->mic_mute_binary_sensor_ = sensor; }
-#endif
-#ifdef USE_TEXT_SENSOR
-  void set_firmware_version_text_sensor(text_sensor::TextSensor *sensor) {
-    this->firmware_version_text_sensor_ = sensor;
-  }
-#endif
 
   template<typename F> void add_on_dfu_begin_callback(F &&callback) {
     this->dfu_begin_callback_.add(std::forward<F>(callback));
@@ -178,12 +177,8 @@ class RespeakerLite : public Component, public i2c::I2CDevice {
   void write_speaker_mute_(bool mute);
 
   GPIOPin *reset_pin_;
-#ifdef USE_BINARY_SENSOR
-  binary_sensor::BinarySensor *mic_mute_binary_sensor_{nullptr};
-#endif
-#ifdef USE_TEXT_SENSOR
-  text_sensor::TextSensor *firmware_version_text_sensor_{nullptr};
-#endif
+  /// Runs loop() continuously while a firmware update is in progress
+  HighFrequencyLoopRequester high_freq_;
 
   LazyCallbackManager<void()> dfu_begin_callback_;
   LazyCallbackManager<void(float)> dfu_progress_callback_;

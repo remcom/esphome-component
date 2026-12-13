@@ -10,6 +10,7 @@
 #endif
 #ifdef USE_SENSOR
 #include "esphome/components/sensor/sensor.h"
+#include "esphome/components/sensor/sensor_with_dedup.h"
 #endif
 #ifdef USE_TEXT_SENSOR
 #include "esphome/components/text_sensor/text_sensor.h"
@@ -51,31 +52,6 @@ static constexpr uint8_t CMD_QUEUE_SIZE = 8;
 static constexpr uint8_t MAX_RX_PAYLOAD = 96;
 // Frames declaring a longer payload are treated as corrupt and resynchronized immediately.
 static constexpr uint16_t MAX_RX_FRAME_PAYLOAD = 2048;
-
-#ifdef USE_SENSOR
-// A sensor that is only published when its value changes. Unconfigured (null) sensors are ignored.
-template<typename T> class DedupSensor {
- public:
-  void set_sensor(sensor::Sensor *sens) { this->sens_ = sens; }
-  sensor::Sensor *get_sensor() const { return this->sens_; }
-
-  void publish(T value) {
-    if (this->sens_ != nullptr && this->dedup_.next(value)) {
-      this->sens_->publish_state(static_cast<float>(value));
-    }
-  }
-
-  void publish_unknown() {
-    if (this->sens_ != nullptr && this->dedup_.next_unknown()) {
-      this->sens_->publish_state(NAN);
-    }
-  }
-
- protected:
-  sensor::Sensor *sens_{nullptr};
-  Deduplicator<T> dedup_;
-};
-#endif
 
 // UART transport opcodes.
 enum class OpCode : uint8_t {
@@ -182,6 +158,10 @@ class FP2Component : public Component, public uart::UARTDevice {
   SUB_BINARY_SENSOR(motion)
   SUB_BINARY_SENSOR(target)
 #endif
+#ifdef USE_SENSOR
+  SUB_SENSOR_WITH_DEDUP(target_count, uint8_t)
+  SUB_SENSOR_WITH_DEDUP(radar_temperature, int16_t)
+#endif
 #ifdef USE_TEXT_SENSOR
   SUB_TEXT_SENSOR(radar_version)
 #endif
@@ -237,8 +217,6 @@ class FP2Component : public Component, public uart::UARTDevice {
 #endif
 
 #ifdef USE_SENSOR
-  void set_target_count_sensor(sensor::Sensor *s) { this->target_count_sensor_.set_sensor(s); }
-  void set_radar_temperature_sensor(sensor::Sensor *s) { this->radar_temperature_sensor_.set_sensor(s); }
   void set_target_x_sensor(uint8_t target, sensor::Sensor *s) { this->target_x_sensors_[target].set_sensor(s); }
   void set_target_y_sensor(uint8_t target, sensor::Sensor *s) { this->target_y_sensors_[target].set_sensor(s); }
   void set_target_z_sensor(uint8_t target, sensor::Sensor *s) { this->target_z_sensors_[target].set_sensor(s); }
@@ -356,12 +334,10 @@ class FP2Component : public Component, public uart::UARTDevice {
   uint8_t rx_payload_[MAX_RX_PAYLOAD];
 
 #ifdef USE_SENSOR
-  DedupSensor<uint8_t> target_count_sensor_{};
-  DedupSensor<int16_t> radar_temperature_sensor_{};
-  std::array<DedupSensor<int16_t>, MAX_TARGETS> target_x_sensors_{};
-  std::array<DedupSensor<int16_t>, MAX_TARGETS> target_y_sensors_{};
-  std::array<DedupSensor<int16_t>, MAX_TARGETS> target_z_sensors_{};
-  std::array<DedupSensor<int16_t>, MAX_TARGETS> target_speed_sensors_{};
+  std::array<sensor::SensorWithDedup<int16_t>, MAX_TARGETS> target_x_sensors_{};
+  std::array<sensor::SensorWithDedup<int16_t>, MAX_TARGETS> target_y_sensors_{};
+  std::array<sensor::SensorWithDedup<int16_t>, MAX_TARGETS> target_z_sensors_{};
+  std::array<sensor::SensorWithDedup<int16_t>, MAX_TARGETS> target_speed_sensors_{};
 #endif
 };
 

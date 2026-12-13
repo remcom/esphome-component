@@ -6,3 +6,8 @@ packages:
   base: !include ../common/host.yaml
   sunspec: !include common.yaml
   number: !include number.yaml
+
+# The integration tests connect from localhost
+sunspec:
+  - id: !extend sunspec_server
+    allowed_ips: 127.0.0.1

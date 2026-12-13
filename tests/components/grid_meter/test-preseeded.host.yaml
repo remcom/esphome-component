@@ -1,0 +1,63 @@
+# Target of tests/grid_meter/test_preseeded.py: both power sensors publish once, before
+# grid_meter's setup() runs, and never again. With a long data_timeout the meter must
+# serve those readings instead of waiting for a new power update.
+substitutions:
+  device_name: grid-meter-preseeded-host
+
+packages:
+  base: !include ../common/host.yaml
+
+esphome:
+  on_boot:
+    - priority: 900 # before grid_meter (AFTER_WIFI) is set up
+      then:
+        - sensor.template.publish:
+            id: power_delivered
+            state: 1234.0
+        - sensor.template.publish:
+            id: power_returned
+            state: 0.0
+
+sensor:
+  - platform: template
+    id: power_delivered
+    update_interval: never
+  - platform: template
+    id: power_returned
+    update_interval: never
+  - platform: template
+    id: voltage_l1
+    lambda: return 230.1;
+    update_interval: 1s
+  - platform: template
+    id: current_l1
+    lambda: return 5.37;
+    update_interval: 1s
+  - platform: template
+    id: energy_delivered_tariff1
+    lambda: return 1000.5;
+    update_interval: 1s
+  - platform: template
+    id: energy_delivered_tariff2
+    lambda: return 2000.25;
+    update_interval: 1s
+  - platform: template
+    id: energy_returned_tariff1
+    lambda: return 300.0;
+    update_interval: 1s
+  - platform: template
+    id: energy_returned_tariff2
+    lambda: return 400.0;
+    update_interval: 1s
+
+grid_meter:
+  power_import: power_delivered
+  power_export: power_returned
+  voltage: voltage_l1
+  current: current_l1
+  energy_import_t1: energy_delivered_tariff1
+  energy_import_t2: energy_delivered_tariff2
+  energy_export_t1: energy_returned_tariff1
+  energy_export_t2: energy_returned_tariff2
+  port: 5023
+  data_timeout: 60s

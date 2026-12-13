@@ -122,7 +122,8 @@ All eight sensor keys are required. The sensor IDs must match `id:` fields on se
 |-----|---------|-------------|
 | `port` | `502` | Modbus TCP listening port. The Cerbo GX expects 502, so only change this for testing. |
 | `serial_number` | *(zeros)* | Up to 14 ASCII characters, reported in the EM24 serial registers. Set a unique value per device — VRM uses it to identify the meter (recommended when running more than one). |
-| `data_timeout` | `30s` | Suspend the Modbus server when no valid power reading arrives for this long, so the Cerbo marks the meter offline instead of trusting stale data. `0s` disables the watchdog; the server then also serves zeros until the first reading arrives. |
+| `data_timeout` | `30s` | Suspend the Modbus server when no valid power reading arrives for this long, so the Cerbo marks the meter offline instead of trusting stale data. Only publishes of the power sensors (`power_import`/`power_export`, per phase) count: voltage, current or energy updates do not keep the server up when power is frozen. The power sensors must therefore publish at least once per `data_timeout` (DSMR does every telegram; mind `delta`/`throttle` filters). `0s` disables the watchdog; the server then also serves zeros until the first reading arrives. |
+| `allowed_ips` | *(any)* | IPv4 addresses or networks (`192.168.1.10`, `192.168.1.0/24`) that may connect; others are closed at once (logged at most every 5 s). Modbus TCP has no authentication, so set this to the Cerbo's address when the ESP is on a shared network. |
 
 ### Three-phase mode
 
@@ -153,7 +154,7 @@ With DSMR, use the per-phase `power_delivered_l1/l2/l3` and `power_returned_l1/l
 ## Requirements
 
 - ESPHome 2026.12.0 or newer
-- A network-capable platform. Compile-tested on ESP32 (ESP-IDF and Arduino), ESP8266 and RP2040 (Pico W); the server uses ESPHome's `socket` component, so other platforms it supports should work too
+- A network-capable platform. Compile-tested on ESP32 (ESP-IDF and Arduino), ESP8266 and RP2040 (Pico W); the server uses ESPHome's `socket` component, so other platforms it supports should work too. The component registers its sockets (2 clients + 1 listening socket) with ESPHome, which sizes the lwIP socket pools from that, so it runs next to `api` and `ota` on an RP2040 as well
 - DSMR P1 component providing the sensor data
 - `id:` fields on all sensor references used in the `grid_meter:` block
 
@@ -179,4 +180,11 @@ pytest tests/grid_meter/test_grid_meter.py --device-ip=<DEVICE_IP> -v
 esphome compile tests/components/grid_meter/test.host.yaml
 tests/components/grid_meter/.esphome/build/grid-meter-host/.pioenvs/grid-meter-host/program &
 pytest tests/grid_meter/test_grid_meter.py --device-ip=127.0.0.1 --device-port=5020 -v
+```
+
+The stale-data watchdog test starts its own host build (port 5022, power stops after 5 s while the other sensors keep updating) and is skipped when it is not built:
+
+```bash
+esphome compile tests/components/grid_meter/test-watchdog.host.yaml
+pytest tests/grid_meter/test_watchdog.py -v
 ```

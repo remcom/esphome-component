@@ -57,7 +57,8 @@ full-duplex `i2s_audio` bus and ESPHome's `resampler` microphone (48 kHz → 16 
 speech: channel 1 (processed for wake words) feeds `micro_wake_word`, channel 0 (processed for speech
 recognition) the voice assistant. `respeaker-lite.yaml` shows how to send both channels to Home Assistant.
 Do not set `prefer_internal_ram` on `micro_wake_word`: it leaves too little internal heap for the I2S
-speaker, which then crackles, and the wake word stops responding.
+speaker, which then crackles, and the wake word stops responding (measured on 2026.11, before the example
+used `execute_from_psram`, which lets `i2s_audio` use smaller speaker DMA buffers; not re-tested since).
 
 Sendspin streams arrive at 24 bits (`media_bits_per_sample`); the media resampler passes the bit depth
 through and the mixer converts to the 32-bit I2S output. Announcements stay 16-bit. Opus is not offered to
@@ -190,3 +191,6 @@ the `mic_mute` binary sensor.
 - The mic mute state is polled over I2C (20 requests per second) while a `mic_mute` sensor is configured.
 - A failed update leaves the XMOS without audio until it is flashed again (reboot to retry, or flash it
   over USB).
+- ESPHome 2026.12 stores small ESP32 preferences (switch states, numbers such as the wake word
+  sensitivity and the announce volume in the example) as single NVS entries. Going back to an older ESPHome
+  after running 2026.12 resets them to their defaults ([esphome#22127](https://github.com/esphome/esphome/pull/22127)).

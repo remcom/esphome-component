@@ -4,6 +4,7 @@
 #include <memory>
 
 #include "esphome/components/sensor/sensor.h"
+#include "esphome/components/socket/ipv4_allow.h"
 #include "esphome/components/socket/socket.h"
 #include "esphome/core/component.h"
 #include "esphome/core/defines.h"
@@ -95,6 +96,9 @@ class SunspecComponent : public Component {
   void set_model_id(uint16_t model_id) { this->model_id_ = model_id; }
   void set_serial_number(const char *s) { this->serial_number_ = s; }
   void set_version(const char *s) { this->version_ = s; }
+#ifdef USE_SOCKET_IPV4_ALLOW
+  void set_allow(const socket::Ipv4AllowEntry *entries, size_t count) { this->allow_.set(entries, count); }
+#endif
 
   void set_ac_current(sensor::Sensor *s) { this->sensors_[SLOT_AC_CURRENT] = s; }
   void set_ac_current_phase_a(sensor::Sensor *s) { this->sensors_[SLOT_AC_CURRENT_PHA] = s; }
@@ -167,8 +171,9 @@ class SunspecComponent : public Component {
 #endif
 #ifdef USE_SUNSPEC_POWER_LIMIT_NUMBER
   number::Number *power_limit_number_{nullptr};
+  bool power_limit_number_range_ok_() const;
 #endif
-  CallbackManager<void(float, bool)> power_limit_callback_;
+  LazyCallbackManager<void(float, bool)> power_limit_callback_;  // allocates only with on_power_limit
   // Last limit forwarded to the inverter: WMaxLimPct raw value, or one of the sentinels below
   static constexpr uint32_t LIMIT_DISABLED = 0x10000;  // above any valid WMaxLimPct
   static constexpr uint32_t LIMIT_UNKNOWN = 0x10001;   // nothing forwarded since boot
@@ -184,6 +189,9 @@ class SunspecComponent : public Component {
   // TCP server
   std::unique_ptr<socket::ListenSocket> server_;
   std::unique_ptr<Client[]> clients_;
+#ifdef USE_SOCKET_IPV4_ALLOW
+  socket::Ipv4Allow allow_;  // allowed_ips; empty allows every peer
+#endif
 
   // Internal helpers
   void init_static_registers_();

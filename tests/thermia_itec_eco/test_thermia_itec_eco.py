@@ -200,6 +200,9 @@ def emulating(bus: FakeBus) -> FakeBus:
     """Room sensor emulation switched on (it starts off)."""
     api("switch", "Room sensor emulation", True)
     bus.wait_log(r"Room sensor emulation enabled")
+    # The template room input publishes its first value up to update_interval (1 s) after boot;
+    # a poll before that is (rightly) not answered.
+    bus.wait_log(r"'room_temperature_input' >> ", timeout=3)
     return bus
 
 

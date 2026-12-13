@@ -3,7 +3,6 @@
 #include "esphome/components/http_request/http_request.h"
 #include "esphome/components/json/json_util.h"
 #include "esphome/components/online_image/online_image.h"
-#include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 
 #include <memory>
@@ -69,33 +68,6 @@ class Immich : public PollingComponent, public Parented<http_request::HttpReques
   bool running_{false};
   // Response headers received; the body is being read
   bool reading_{false};
-};
-
-template<typename... Ts> class StartAction final : public Action<Ts...> {
- public:
-  explicit StartAction(Immich *parent) : parent_(parent) {}
-  void play(const Ts &...x) override { this->parent_->start(); }
-
- protected:
-  Immich *parent_;
-};
-
-template<typename... Ts> class StopAction final : public Action<Ts...> {
- public:
-  explicit StopAction(Immich *parent) : parent_(parent) {}
-  void play(const Ts &...x) override { this->parent_->stop(); }
-
- protected:
-  Immich *parent_;
-};
-
-template<typename... Ts> class NextImageAction final : public Action<Ts...> {
- public:
-  explicit NextImageAction(Immich *parent) : parent_(parent) {}
-  void play(const Ts &...x) override { this->parent_->next_image(); }
-
- protected:
-  Immich *parent_;
 };
 
 }  // namespace esphome::immich

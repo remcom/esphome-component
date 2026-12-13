@@ -23,10 +23,6 @@ CONF_IMAGE_ID = "image_id"
 immich_ns = cg.esphome_ns.namespace("immich")
 Immich = immich_ns.class_("Immich", cg.PollingComponent)
 
-StartAction = immich_ns.class_("StartAction", automation.Action)
-StopAction = immich_ns.class_("StopAction", automation.Action)
-NextImageAction = immich_ns.class_("NextImageAction", automation.Action)
-
 CONFIG_SCHEMA = cv.All(
     cv.Schema(
         {
@@ -83,15 +79,16 @@ IMMICH_ACTION_SCHEMA = automation.maybe_simple_id(
     }
 )
 
-automation.register_simple_action(
-    "immich.start", StartAction, IMMICH_ACTION_SCHEMA, synchronous=True
-)
-automation.register_simple_action(
-    "immich.stop", StopAction, IMMICH_ACTION_SCHEMA, synchronous=True
-)
-automation.register_simple_action(
-    "immich.next_image", NextImageAction, IMMICH_ACTION_SCHEMA, synchronous=True
-)
+# No C++ action classes: each action is one call on the component
+for _name, _call in (
+    ("start", "start()"),
+    ("stop", "stop()"),
+    ("next_image", "next_image()"),
+):
+    automation.register_apply_action(
+        f"immich.{_name}", IMMICH_ACTION_SCHEMA, automation.ApplyCall(_call)
+    )
+
 automation.register_apply_condition(
     "immich.is_running", IMMICH_ACTION_SCHEMA, "is_running()"
 )

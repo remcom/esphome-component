@@ -12,7 +12,7 @@
 
 namespace esphome::thermia_itec_eco {
 
-static const char *const TAG = "thermia_itec_eco";
+ESPHOME_LOG_TAG(TAG, "thermia_itec_eco");
 
 // Slaves on the bus. The display panel is the only master.
 static constexpr uint8_t SLAVE_CONTROLLER = 0x02;    // indoor I/O board: temperatures, outputs
@@ -107,21 +107,15 @@ static constexpr uint16_t MIN_ROOM_SETPOINT = 10;
 static constexpr uint16_t MAX_ROOM_SETPOINT = 30;
 #endif
 
-static uint16_t get_u16(const uint8_t *data) { return static_cast<uint16_t>((data[0] << 8) | data[1]); }
-
-static void put_u16(uint8_t *data, uint16_t value) {
-  data[0] = static_cast<uint8_t>(value >> 8);
-  data[1] = static_cast<uint8_t>(value & 0xFF);
-}
-
+// Modbus registers are big-endian (encode_value / put_be16); the CRC is sent low byte first.
 static bool crc_ok(const uint8_t *frame, size_t len) {
-  return crc16(frame, len - 2) == static_cast<uint16_t>(frame[len - 2] | (frame[len - 1] << 8));
+  return crc16(frame, len - 2) == encode_value_le<uint16_t>(frame + len - 2);
 }
 
 bool RegisterBlock::get(uint16_t address, uint16_t &value) const {
   if (address < this->start || address - this->start >= this->count)
     return false;
-  value = get_u16(this->data + 2 * (address - this->start));
+  value = encode_value<uint16_t>(this->data + 2 * (address - this->start));
   return true;
 }
 
@@ -155,11 +149,9 @@ void ThermiaItecEco::setup() {
     }
   });
 #ifdef USE_SWITCH
-  if (this->room_sensor_switch_ != nullptr) {
-    bool enabled = this->room_sensor_switch_->get_initial_state_with_restore_mode().value_or(false);
-    this->set_room_sensor_enabled(enabled);
-    this->room_sensor_switch_->publish_state(enabled);
-  }
+  // Through write_state(): enables the emulation and publishes; off when nothing is restored
+  if (this->room_sensor_switch_ != nullptr)
+    this->room_sensor_switch_->restore(false);
 #endif
 #endif
 }
@@ -341,26 +333,26 @@ void ThermiaItecEco::handle_frame_(const uint8_t *frame, size_t len) {
     case FUNCTION_READ_HOLDING:
     case FUNCTION_READ_INPUT:
       if (len == 8) {
-        this->request_ = Request{slave, function, get_u16(frame + 2), get_u16(frame + 4)};
+        this->request_ = Request{slave, function, encode_value<uint16_t>(frame + 2), encode_value<uint16_t>(frame + 4)};
         this->request_pending_ = true;
       }
       return;
     case FUNCTION_WRITE_MULTIPLE: {
       this->request_pending_ = false;
-      const uint16_t count = get_u16(frame + 4);
+      const uint16_t count = encode_value<uint16_t>(frame + 4);
       if (len == 9 + static_cast<size_t>(frame[6]) && frame[6] == 2 * count)
-        this->handle_write_(slave, RegisterBlock{get_u16(frame + 2), count, frame + 7});
+        this->handle_write_(slave, RegisterBlock{encode_value<uint16_t>(frame + 2), count, frame + 7});
       return;
     }
     case FUNCTION_READ_WRITE_MULTIPLE: {
-      const uint16_t write_count = get_u16(frame + 8);
+      const uint16_t write_count = encode_value<uint16_t>(frame + 8);
       if (len < 13 || len != 13 + static_cast<size_t>(frame[10]) || frame[10] != 2 * write_count)
         return;
-      const uint16_t read_start = get_u16(frame + 2);
-      const uint16_t read_count = get_u16(frame + 4);
+      const uint16_t read_start = encode_value<uint16_t>(frame + 2);
+      const uint16_t read_count = encode_value<uint16_t>(frame + 4);
       this->request_ = Request{slave, function, read_start, read_count};
       this->request_pending_ = true;
-      this->handle_write_(slave, RegisterBlock{get_u16(frame + 6), write_count, frame + 11});
+      this->handle_write_(slave, RegisterBlock{encode_value<uint16_t>(frame + 6), write_count, frame + 11});
 #ifdef USE_THERMIA_ITEC_ECO_ROOM_SENSOR
       if (slave == SLAVE_ROOM_SENSOR && read_start == REG_ROOM_TEMPERATURE && read_count == ROOM_SENSOR_READ_COUNT)
         this->on_room_sensor_poll_();
@@ -698,12 +690,10 @@ void ThermiaItecEco::send_room_sensor_reply_() {
   reply[0] = SLAVE_ROOM_SENSOR;
   reply[1] = FUNCTION_READ_WRITE_MULTIPLE;
   reply[2] = 2 * ROOM_SENSOR_READ_COUNT;
-  put_u16(&reply[3], static_cast<uint16_t>(raw_temperature));
-  put_u16(&reply[5], this->pending_setpoint_);
-  put_u16(&reply[7], this->pending_top_up_ ? 1 : 0);
-  const uint16_t crc = crc16(reply.data(), reply.size() - 2);
-  reply[9] = static_cast<uint8_t>(crc & 0xFF);
-  reply[10] = static_cast<uint8_t>(crc >> 8);
+  put_be16(&reply[3], static_cast<uint16_t>(raw_temperature));
+  put_be16(&reply[5], this->pending_setpoint_);
+  put_be16(&reply[7], this->pending_top_up_ ? 1 : 0);
+  put_le16(&reply[9], crc16(reply.data(), reply.size() - 2));
   if (this->pending_top_up_)
     ESP_LOGI(TAG, "Sending hot water top-up request");
   this->pending_top_up_ = false;

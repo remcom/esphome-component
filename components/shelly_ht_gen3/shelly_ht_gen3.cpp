@@ -12,6 +12,8 @@
 
 #ifdef USE_ESP32
 #include <esp_attr.h>
+#include <esp_idf_version.h>
+#include <esp_sleep.h>
 #endif
 #ifdef USE_DEEP_SLEEP
 #include "esphome/components/deep_sleep/deep_sleep_component.h"
@@ -22,7 +24,7 @@
 
 namespace esphome::shelly_ht_gen3 {
 
-static const char *const TAG = "shelly_ht_gen3";
+ESPHOME_LOG_TAG(TAG, "shelly_ht_gen3");
 
 /// Kept across deep sleep, so a wake without Wi-Fi can draw before the sensor has read
 struct DisplayRtcState {
@@ -198,11 +200,11 @@ bool ShellyHTGen3::icon_state_(Icon icon, bool fallback) const {
 
 bool ShellyHTGen3::get_system_time(int &hour, int &minute) {
   // The system clock keeps running in deep sleep: after one SNTP sync it is valid on every wake
-  struct timeval tv {};
+  struct timeval tv{};
   gettimeofday(&tv, nullptr);
   if (tv.tv_sec < CLOCK_VALID_AFTER)
     return false;
-  struct tm tm {};
+  struct tm tm{};
   localtime_r(&tv.tv_sec, &tm);
   hour = tm.tm_hour;
   minute = tm.tm_min;
@@ -333,7 +335,7 @@ void ShellyHTGen3::commit_blocking_() {
   this->panel_.commit(millis());
   this->panel_.finish();
   if (this->panel_.take_error())
-    this->status_set_warning();
+    this->status_set_warning(LOG_STR("Display refresh failed"));
 }
 
 // ── OTA screens ───────────────────────────────────────────────
@@ -388,6 +390,20 @@ void ShellyHTGen3::on_ota_global_state(ota::OTAState state, float progress, uint
 
 // ── Lifecycle ─────────────────────────────────────────────────
 
+#ifdef USE_DEEP_SLEEP
+/// Woken by the button. IDF 6 reports every wakeup source, and deep_sleep's single cause puts the
+/// timer first, so a press that coincides with the timer would count as a timer wake.
+static bool woke_from_button() {
+#if defined(USE_ESP32) && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+  static constexpr uint32_t BUTTON_CAUSES =
+      BIT(ESP_SLEEP_WAKEUP_GPIO) | BIT(ESP_SLEEP_WAKEUP_EXT0) | BIT(ESP_SLEEP_WAKEUP_EXT1);
+  return (esp_sleep_get_wakeup_causes() & BUTTON_CAUSES) != 0;
+#else
+  return deep_sleep::get_wakeup_cause() == deep_sleep::WAKEUP_CAUSE_GPIO;
+#endif
+}
+#endif
+
 void ShellyHTGen3::decide_wifi_() {
 #ifdef USE_DEEP_SLEEP
   this->deep_sleep_mode_ = true;
@@ -410,14 +426,16 @@ void ShellyHTGen3::decide_wifi_() {
     return;
   }
   // A button press always connects (to reach Home Assistant or for OTA)
-  bool button_wake = deep_sleep::get_wakeup_cause() == deep_sleep::WAKEUP_CAUSE_GPIO;
+  bool button_wake = woke_from_button();
   rtc_display_state.wake_count++;
   bool wifi_wake = button_wake || rtc_display_state.wake_count % this->wifi_update_every_ == 0;
   ESP_LOGI(TAG, "Wake %" PRIu32 " of %" PRIu32 ": Wi-Fi %s%s", rtc_display_state.wake_count, this->wifi_update_every_,
            wifi_wake ? "on" : "off", button_wake ? " (button)" : "");
 #ifdef USE_WIFI
+  // Runs before WiFiComponent::setup() (higher priority), which starts Wi-Fi unless enable_on_boot
+  // is off; disable() here would be undone by that start
   if (!wifi_wake && wifi::global_wifi_component != nullptr) {
-    wifi::global_wifi_component->disable();
+    wifi::global_wifi_component->set_enable_on_boot(false);
     this->wifi_skipped_ = true;
   }
 #endif
@@ -446,11 +464,7 @@ void ShellyHTGen3::loop() {
   uint32_t now = App.get_loop_component_start_time();
   if (!this->panel_.step(now))
     return;
-  if (this->panel_.take_error()) {
-    this->status_set_warning(LOG_STR("Display refresh failed"));
-  } else {
-    this->status_clear_warning();
-  }
+  this->status_comm_result(!this->panel_.take_error(), LOG_STR("Display refresh failed"));
   if (this->commit_pending_) {
     this->commit_pending_ = false;
     if (this->panel_.commit(now))
@@ -512,6 +526,9 @@ void ShellyHTGen3::dump_config() {
     ESP_LOGCONFIG(TAG, "  Wi-Fi every %" PRIu32 " wakes (0 = every wake)", this->wifi_update_every_);
   LOG_I2C_DEVICE(this);
   LOG_UPDATE_INTERVAL(this);
+  LOG_PIN("  Reset pin: ", this->panel_.get_reset_pin());
+  LOG_PIN("  Busy pin: ", this->panel_.get_busy_pin());
+  LOG_PIN("  Enable pin: ", this->panel_.get_enable_pin());
 #ifdef USE_SHELLY_HT_GEN3_BATTERY
   ESP_LOGCONFIG(TAG,
                 "  Battery:\n"

@@ -7,11 +7,12 @@
 #include <cstring>
 
 #include "esphome/core/application.h"
+#include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 
 namespace esphome::grid_meter {
 
-static const char *const TAG = "grid_meter";
+ESPHOME_LOG_TAG(TAG, "grid_meter");
 
 // ---------- static helpers ----------
 
@@ -46,7 +47,7 @@ void GridMeterComponent::set_serial_number(const char *serial) {
   for (uint8_t i = 0; i < SERIAL_REG_COUNT; i++) {
     uint8_t hi = (i * 2u < len) ? static_cast<uint8_t>(serial[i * 2]) : 0;
     uint8_t lo = (i * 2u + 1 < len) ? static_cast<uint8_t>(serial[i * 2 + 1]) : 0;
-    this->serial_regs_[i] = static_cast<uint16_t>((hi << 8) | lo);
+    this->serial_regs_[i] = encode_uint16(hi, lo);
   }
 }
 
@@ -61,16 +62,26 @@ void GridMeterComponent::setup() {
   bool three_phase = this->power_import_[1] != nullptr || this->power_import_[2] != nullptr;
   this->phase_config_ = three_phase ? 0 : 3;
 
-  // Rebuild registers only when a sensor pushes a new state
+  // Rebuild registers only when a sensor pushes a new state; power publishes also feed the watchdog
   auto mark_dirty = [this](float) { this->registers_dirty_ = true; };
   for (uint8_t ph = 0; ph < NUM_PHASES; ph++) {
-    for (auto *s : {this->voltage_[ph], this->current_[ph], this->power_import_[ph], this->power_export_[ph]}) {
+    for (auto *s : {this->voltage_[ph], this->current_[ph]}) {
       if (s != nullptr)
         s->add_on_state_callback(mark_dirty);
+    }
+    for (auto *s : {this->power_import_[ph], this->power_export_[ph]}) {
+      if (s != nullptr)
+        s->add_on_state_callback([this, ph](float) { this->on_power_state_(ph); });
     }
   }
   for (auto *s : {this->energy_import_t1_, this->energy_import_t2_, this->energy_export_t1_, this->energy_export_t2_})
     s->add_on_state_callback(mark_dirty);
+
+  // Sensors may have published before this setup ran; callbacks only see later publishes
+  for (uint8_t ph = 0; ph < NUM_PHASES; ph++) {
+    if (this->power_import_[ph] != nullptr && this->power_export_[ph] != nullptr)
+      this->on_power_state_(ph);
+  }
 
   // Non-blocking TCP server; loop-monitored so incoming data wakes the main loop
   this->server_ = socket::socket_ip_loop_monitored(SOCK_STREAM, 0);
@@ -89,7 +100,7 @@ void GridMeterComponent::setup() {
     return;
   }
 
-  struct sockaddr_storage addr {};
+  struct sockaddr_storage addr{};
   socklen_t addr_len = socket::set_sockaddr_any(reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr), this->port_);
   if (addr_len == 0 || this->server_->bind(reinterpret_cast<struct sockaddr *>(&addr), addr_len) != 0) {
     this->server_ = nullptr;
@@ -112,6 +123,15 @@ void GridMeterComponent::setup() {
            three_phase ? "3-phase" : "single phase");
 }
 
+// A power publish of a phase whose import and export are both valid restarts the watchdog
+void GridMeterComponent::on_power_state_(uint8_t phase) {
+  this->registers_dirty_ = true;
+  if (std::isnan(this->power_import_[phase]->get_state()) || std::isnan(this->power_export_[phase]->get_state()))
+    return;
+  this->last_valid_power_ms_ = App.get_loop_component_start_time();
+  this->has_valid_power_ = true;
+}
+
 bool GridMeterComponent::is_data_stale_(uint32_t now) const {
   if (this->data_timeout_ms_ == 0)
     return false;
@@ -127,7 +147,7 @@ void GridMeterComponent::loop() {
   const uint32_t now = App.get_loop_component_start_time();
 
   if (this->registers_dirty_) {
-    this->refresh_sensors_(now);
+    this->refresh_sensors_();
     this->registers_dirty_ = false;
   }
 
@@ -167,6 +187,9 @@ void GridMeterComponent::dump_config() {
                 "  Phase config: %s\n"
                 "  Data timeout: %" PRIu32 " ms",
                 this->port_, this->phase_config_ == 0 ? "3P.n" : "1P", this->data_timeout_ms_);
+#ifdef USE_SOCKET_IPV4_ALLOW
+  this->allow_.dump_config(TAG);
+#endif
   if (this->serial_regs_[0] != 0) {
     char serial[SERIAL_REG_COUNT * 2 + 1]{};
     for (uint8_t i = 0; i < SERIAL_REG_COUNT; i++) {
@@ -197,7 +220,7 @@ void GridMeterComponent::dump_config() {
 //   Voltage (Reg_s32l, ÷10 V)   at 0x0000  -- hold last good on NaN
 //   Current (Reg_s32l, ÷1000 A) at 0x000C  -- hold last good on NaN, always positive magnitude
 //   Power   (Reg_s32l, ÷10 W)   at 0x0012  -- positive = import, negative = export; zero on NaN
-int32_t GridMeterComponent::refresh_phase_(uint8_t phase, uint32_t now) {
+int32_t GridMeterComponent::refresh_phase_(uint8_t phase) {
   const uint8_t off = 2 * phase;
 
   if (this->voltage_[phase] != nullptr) {
@@ -223,8 +246,6 @@ int32_t GridMeterComponent::refresh_phase_(uint8_t phase, uint32_t now) {
     if (!std::isnan(imp) && !std::isnan(exp_pwr)) {
       float net = imp - exp_pwr;
       pwr_raw = static_cast<int32_t>(std::lround(net * 10.0f));
-      this->last_valid_power_ms_ = now;
-      this->has_valid_power_ = true;
     }
   }
   write_int32(this->registers_, 0x12 + off, pwr_raw);
@@ -248,11 +269,11 @@ static void update_energy_shadow(uint16_t *shadow, float t1, float t2, const cha
   shadow[1] = static_cast<uint16_t>(val >> 16);
 }
 
-void GridMeterComponent::refresh_sensors_(uint32_t now) {
+void GridMeterComponent::refresh_sensors_() {
   // Total power (Reg_s32l, ÷10 W) at 0x0028-0x0029 = sum of configured phases
   int32_t total_pwr = 0;
   for (uint8_t ph = 0; ph < NUM_PHASES; ph++)
-    total_pwr += this->refresh_phase_(ph, now);
+    total_pwr += this->refresh_phase_(ph);
   write_int32(this->registers_, 0x28, total_pwr);
 
   // Energy import total at 0x0034-0x0035, mirrored to L1 at 0x0040-0x0041.
@@ -279,13 +300,17 @@ void GridMeterComponent::refresh_sensors_(uint32_t now) {
 // connection is closed immediately (used while the watchdog suspends service).
 void GridMeterComponent::accept_clients_(bool reject, uint32_t now) {
   while (true) {
-    struct sockaddr_storage addr {};
+    struct sockaddr_storage addr{};
     socklen_t addr_len = sizeof(addr);
     auto sock = this->server_->accept_loop_monitored(reinterpret_cast<struct sockaddr *>(&addr), &addr_len);
     if (sock == nullptr)
       return;
     if (reject)
       continue;  // dropping the socket closes the connection
+#ifdef USE_SOCKET_IPV4_ALLOW
+    if (!this->allow_.admit(reinterpret_cast<const struct sockaddr *>(&addr), addr_len, TAG, now))
+      continue;
+#endif
 
     char peer[socket::SOCKADDR_STR_LEN];
     sock->getpeername_to(peer);
@@ -356,8 +381,8 @@ void GridMeterComponent::process_client_(Client &c, uint32_t now) {
 
 void GridMeterComponent::process_frames_(Client &c) {
   while (c.buf_len >= 6) {
-    uint16_t proto_id = (c.buf[2] << 8) | c.buf[3];
-    uint16_t pdu_length = (c.buf[4] << 8) | c.buf[5];
+    uint16_t proto_id = encode_uint16(c.buf[2], c.buf[3]);
+    uint16_t pdu_length = encode_uint16(c.buf[4], c.buf[5]);
 
     if (proto_id != 0x0000) {
       ESP_LOGD(TAG, "Invalid protocol ID %04X, closing", proto_id);
@@ -399,7 +424,7 @@ void GridMeterComponent::process_frames_(Client &c) {
 }
 
 void GridMeterComponent::handle_frame_(Client &c, uint16_t frame_len) {
-  uint16_t txid = (c.buf[0] << 8) | c.buf[1];
+  uint16_t txid = encode_uint16(c.buf[0], c.buf[1]);
   uint8_t uid = c.buf[6];
   uint8_t fc = c.buf[7];
 
@@ -409,8 +434,8 @@ void GridMeterComponent::handle_frame_(Client &c, uint16_t frame_len) {
       this->send_exception_(c, txid, uid, fc, 0x03);
       return;
     }
-    uint16_t start = (c.buf[8] << 8) | c.buf[9];
-    uint16_t count = (c.buf[10] << 8) | c.buf[11];
+    uint16_t start = encode_uint16(c.buf[8], c.buf[9]);
+    uint16_t count = encode_uint16(c.buf[10], c.buf[11]);
     ESP_LOGV(TAG, "FC%02X start=0x%04X count=%u", fc, start, count);
 
     if (count == 0 || count > 125) {
@@ -424,9 +449,7 @@ void GridMeterComponent::handle_frame_(Client &c, uint16_t frame_len) {
     pdu[1] = static_cast<uint8_t>(count * 2);
     for (uint16_t i = 0; i < count; i++) {
       auto addr = static_cast<uint16_t>(static_cast<uint32_t>(start) + i);
-      uint16_t val = this->get_register_(addr);
-      pdu[2 + i * 2] = val >> 8;
-      pdu[2 + i * 2 + 1] = val & 0xFF;
+      put_be16(&pdu[2 + i * 2], this->get_register_(addr));
     }
     this->send_response_(c, txid, uid, pdu, static_cast<uint8_t>(2 + count * 2));
 
@@ -436,8 +459,8 @@ void GridMeterComponent::handle_frame_(Client &c, uint16_t frame_len) {
       this->send_exception_(c, txid, uid, fc, 0x03);
       return;
     }
-    uint16_t addr = (c.buf[8] << 8) | c.buf[9];
-    uint16_t val = (c.buf[10] << 8) | c.buf[11];
+    uint16_t addr = encode_uint16(c.buf[8], c.buf[9]);
+    uint16_t val = encode_uint16(c.buf[10], c.buf[11]);
     ESP_LOGD(TAG, "FC06 write addr=0x%04X val=0x%04X (ignored)", addr, val);
     uint8_t pdu[5] = {fc, c.buf[8], c.buf[9], c.buf[10], c.buf[11]};
     this->send_response_(c, txid, uid, pdu, 5);
@@ -448,8 +471,8 @@ void GridMeterComponent::handle_frame_(Client &c, uint16_t frame_len) {
       this->send_exception_(c, txid, uid, fc, 0x03);
       return;
     }
-    uint16_t addr = (c.buf[8] << 8) | c.buf[9];
-    uint16_t count = (c.buf[10] << 8) | c.buf[11];
+    uint16_t addr = encode_uint16(c.buf[8], c.buf[9]);
+    uint16_t count = encode_uint16(c.buf[10], c.buf[11]);
     ESP_LOGD(TAG, "FC16 write addr=0x%04X count=%u (ignored)", addr, count);
     uint8_t pdu[5] = {fc, c.buf[8], c.buf[9], c.buf[10], c.buf[11]};
     this->send_response_(c, txid, uid, pdu, 5);
@@ -461,13 +484,11 @@ void GridMeterComponent::handle_frame_(Client &c, uint16_t frame_len) {
 }
 
 void GridMeterComponent::send_response_(Client &c, uint16_t txid, uint8_t uid, const uint8_t *pdu, uint8_t pdu_len) {
+  // MBAP header: transaction ID, protocol ID 0, length (unit ID + PDU), unit ID
   uint8_t frame[7 + 2 + 125 * 2];
-  frame[0] = txid >> 8;
-  frame[1] = txid & 0xFF;
-  frame[2] = 0x00;
-  frame[3] = 0x00;
-  frame[4] = static_cast<uint8_t>((1 + pdu_len) >> 8);
-  frame[5] = static_cast<uint8_t>((1 + pdu_len) & 0xFF);
+  put_be16(&frame[0], txid);
+  put_be16(&frame[2], 0x0000);
+  put_be16(&frame[4], 1 + pdu_len);
   frame[6] = uid;
   memcpy(frame + 7, pdu, pdu_len);
   const ssize_t total = 7 + pdu_len;

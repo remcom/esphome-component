@@ -11,7 +11,7 @@
 
 namespace esphome::shelly_ht_gen3 {
 
-static const char *const TAG = "shelly_ht_gen3.uc8119";
+ESPHOME_LOG_TAG(TAG, "shelly_ht_gen3.uc8119");
 
 // Captured from the Shelly H&T Gen3 stock firmware
 static constexpr uint8_t PSR_VALUE[] = {0x0F};
@@ -78,9 +78,9 @@ bool UC8119::load_from_rtc_() {
 }
 
 void UC8119::setup(uint32_t now) {
-  if (this->enable_pin_ != nullptr)
-    this->enable_pin_->setup();
-  this->reset_pin_->setup();
+  // Panel unpowered and out of reset until the power-on steps run
+  setup_output_pin(this->enable_pin_, false);
+  setup_output_pin(this->reset_pin_, true);
   this->busy_pin_->setup();
 
   std::memset(this->tx_blank_fb_, 0xFF, FB_DATA_SIZE);

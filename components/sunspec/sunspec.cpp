@@ -12,7 +12,7 @@
 
 namespace esphome::sunspec {
 
-static const char *const TAG = "sunspec";
+ESPHOME_LOG_TAG(TAG, "sunspec");
 
 // Re-forward an unchanged power limit this often, so a write the inverter missed is retried
 static constexpr uint32_t LIMIT_REFRESH_MS = 300000;
@@ -85,7 +85,7 @@ void SunspecComponent::encode_string_(uint16_t *dest, const char *s, uint8_t reg
   for (uint8_t i = 0; i < reg_count; i++) {
     uint8_t hi = (i * 2u < len) ? static_cast<uint8_t>(s[i * 2]) : 0;
     uint8_t lo = (i * 2u + 1 < len) ? static_cast<uint8_t>(s[i * 2 + 1]) : 0;
-    dest[i] = static_cast<uint16_t>((hi << 8) | lo);
+    dest[i] = encode_uint16(hi, lo);
   }
 }
 
@@ -184,7 +184,25 @@ void SunspecComponent::init_static_registers_() {
 
 // ---------- lifecycle ----------
 
+#ifdef USE_SUNSPEC_POWER_LIMIT_NUMBER
+// The number must accept 0 (0 % limit) and 110 (limit disabled). YAML validation only sees
+// min_value/max_value keys; platforms can also set their bounds in code, so check the traits.
+bool SunspecComponent::power_limit_number_range_ok_() const {
+  auto traits = this->power_limit_number_->traits;
+  return traits.get_min_value() <= 0.0f && traits.get_max_value() >= 110.0f;
+}
+#endif
+
 void SunspecComponent::setup() {
+#ifdef USE_SUNSPEC_POWER_LIMIT_NUMBER
+  if (this->power_limit_number_ != nullptr && !this->power_limit_number_range_ok_()) {
+    ESP_LOGE(TAG, "Power limit number '%s' range %.1f..%.1f must include 0 and 110 (110 disables the limit)",
+             LOG_STR_ARG(this->power_limit_number_->get_log_name()), this->power_limit_number_->traits.get_min_value(),
+             this->power_limit_number_->traits.get_max_value());
+    this->mark_failed(LOG_STR("Power limit number range must include 0 and 110"));
+    return;
+  }
+#endif
   // Event-driven register updates: each sensor publish patches only its own
   // register slot(s). The timestamps let check_stale_slots_() report sensors
   // that stop updating as "not implemented" instead of serving frozen data.
@@ -231,7 +249,7 @@ void SunspecComponent::setup() {
     return;
   }
 
-  struct sockaddr_storage addr {};
+  struct sockaddr_storage addr{};
   socklen_t addr_len = socket::set_sockaddr_any(reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr), this->port_);
   if (addr_len == 0 || this->server_->bind(reinterpret_cast<struct sockaddr *>(&addr), addr_len) != 0) {
     this->server_ = nullptr;
@@ -268,6 +286,9 @@ void SunspecComponent::dump_config() {
                 this->manufacturer_, this->model_, this->serial_number_, this->version_, this->rated_power_,
                 this->power_sf_, this->model_id_, this->port_, this->max_connections_, this->unit_address_,
                 this->stale_timeout_ms_);
+#ifdef USE_SOCKET_IPV4_ALLOW
+  this->allow_.dump_config(TAG);
+#endif
   LOG_SENSOR("  ", "AC Power", this->sensors_[SLOT_AC_POWER]);
   LOG_SENSOR("  ", "AC Voltage", this->sensors_[SLOT_AC_VOLTAGE]);
   LOG_SENSOR("  ", "AC Current", this->sensors_[SLOT_AC_CURRENT]);
@@ -327,11 +348,15 @@ void SunspecComponent::loop() {
 // Drains all pending connections, as the ready() contract requires
 void SunspecComponent::accept_clients_(uint32_t now) {
   while (true) {
-    struct sockaddr_storage addr {};
+    struct sockaddr_storage addr{};
     socklen_t addr_len = sizeof(addr);
     auto sock = this->server_->accept_loop_monitored(reinterpret_cast<struct sockaddr *>(&addr), &addr_len);
     if (sock == nullptr)
       return;
+#ifdef USE_SOCKET_IPV4_ALLOW
+    if (!this->allow_.admit(reinterpret_cast<const struct sockaddr *>(&addr), addr_len, TAG, now))
+      continue;  // dropping the socket closes the connection
+#endif
 
     char peer[socket::SOCKADDR_STR_LEN];
     sock->getpeername_to(peer);
@@ -521,8 +546,8 @@ void SunspecComponent::process_client_(Client &c, uint32_t now) {
 
 void SunspecComponent::process_frames_(Client &c) {
   while (c.buf_len >= 6) {
-    uint16_t proto_id = (c.buf[2] << 8) | c.buf[3];
-    uint16_t pdu_length = (c.buf[4] << 8) | c.buf[5];  // bytes after 6-byte MBAP header
+    uint16_t proto_id = encode_uint16(c.buf[2], c.buf[3]);
+    uint16_t pdu_length = encode_uint16(c.buf[4], c.buf[5]);  // bytes after 6-byte MBAP header
 
     if (proto_id != 0x0000) {
       ESP_LOGD(TAG, "Invalid protocol ID %04X, closing", proto_id);
@@ -564,7 +589,7 @@ void SunspecComponent::process_frames_(Client &c) {
 }
 
 void SunspecComponent::handle_frame_(Client &c, uint16_t frame_len) {
-  uint16_t txid = (c.buf[0] << 8) | c.buf[1];
+  uint16_t txid = encode_uint16(c.buf[0], c.buf[1]);
   uint8_t uid = c.buf[6];
   uint8_t fc = c.buf[7];
 
@@ -583,8 +608,8 @@ void SunspecComponent::handle_frame_(Client &c, uint16_t frame_len) {
       this->send_exception_(c, txid, uid, fc, 0x03);
       return;
     }
-    uint16_t start = (c.buf[8] << 8) | c.buf[9];
-    uint16_t count = (c.buf[10] << 8) | c.buf[11];
+    uint16_t start = encode_uint16(c.buf[8], c.buf[9]);
+    uint16_t count = encode_uint16(c.buf[10], c.buf[11]);
 
     if (count == 0 || count > 125) {
       this->send_exception_(c, txid, uid, fc, 0x03);
@@ -600,10 +625,8 @@ void SunspecComponent::handle_frame_(Client &c, uint16_t frame_len) {
     pdu[0] = fc;
     pdu[1] = static_cast<uint8_t>(count * 2);
     uint16_t idx = start - BASE_ADDR;
-    for (uint16_t i = 0; i < count; i++) {
-      pdu[2 + i * 2] = this->registers_[idx + i] >> 8;
-      pdu[2 + i * 2 + 1] = this->registers_[idx + i] & 0xFF;
-    }
+    for (uint16_t i = 0; i < count; i++)
+      put_be16(&pdu[2 + i * 2], this->registers_[idx + i]);
     this->send_response_(c, txid, uid, pdu, 2 + count * 2);
 
   } else if (fc == 0x06) {
@@ -612,8 +635,8 @@ void SunspecComponent::handle_frame_(Client &c, uint16_t frame_len) {
       this->send_exception_(c, txid, uid, fc, 0x03);
       return;
     }
-    uint16_t addr = (c.buf[8] << 8) | c.buf[9];
-    uint16_t val = (c.buf[10] << 8) | c.buf[11];
+    uint16_t addr = encode_uint16(c.buf[8], c.buf[9]);
+    uint16_t val = encode_uint16(c.buf[10], c.buf[11]);
 
     if (addr < WRITABLE_FIRST || addr > WRITABLE_LAST) {
       this->send_exception_(c, txid, uid, fc, 0x02);
@@ -637,8 +660,8 @@ void SunspecComponent::handle_frame_(Client &c, uint16_t frame_len) {
       this->send_exception_(c, txid, uid, fc, 0x03);
       return;
     }
-    uint16_t start = (c.buf[8] << 8) | c.buf[9];
-    uint16_t count = (c.buf[10] << 8) | c.buf[11];
+    uint16_t start = encode_uint16(c.buf[8], c.buf[9]);
+    uint16_t count = encode_uint16(c.buf[10], c.buf[11]);
     uint8_t byte_count = c.buf[12];
 
     if (count == 0 || count > 123 || byte_count != count * 2 || frame_len < 13 + byte_count) {
@@ -651,7 +674,7 @@ void SunspecComponent::handle_frame_(Client &c, uint16_t frame_len) {
     }
     // Validate every value before writing any, so a rejected request changes nothing
     for (uint16_t i = 0; i < count; i++) {
-      uint16_t val = (c.buf[13 + i * 2] << 8) | c.buf[14 + i * 2];
+      uint16_t val = encode_uint16(c.buf[13 + i * 2], c.buf[14 + i * 2]);
       if (!is_valid_control_value(start + i, val)) {
         this->send_exception_(c, txid, uid, fc, 0x03);
         return;
@@ -661,7 +684,7 @@ void SunspecComponent::handle_frame_(Client &c, uint16_t frame_len) {
     bool limit_changed = false;
     for (uint16_t i = 0; i < count; i++) {
       uint16_t addr = start + i;
-      this->set_reg_(addr, (c.buf[13 + i * 2] << 8) | c.buf[14 + i * 2]);
+      this->set_reg_(addr, encode_uint16(c.buf[13 + i * 2], c.buf[14 + i * 2]));
       limit_changed |= is_limit_register(addr);
     }
     if (limit_changed)
@@ -677,13 +700,11 @@ void SunspecComponent::handle_frame_(Client &c, uint16_t frame_len) {
 
 void SunspecComponent::send_response_(Client &c, uint16_t txid, uint8_t uid, const uint8_t *pdu, uint16_t pdu_len) {
   // Max frame: 7-byte MBAP header + up to 252-byte PDU = 259 bytes
+  // MBAP header: transaction ID, protocol ID 0, length (unit ID + PDU), unit ID
   uint8_t frame[7 + 2 + 125 * 2];
-  frame[0] = txid >> 8;
-  frame[1] = txid & 0xFF;
-  frame[2] = 0x00;  // Protocol ID
-  frame[3] = 0x00;
-  frame[4] = (1 + pdu_len) >> 8;
-  frame[5] = (1 + pdu_len) & 0xFF;
+  put_be16(&frame[0], txid);
+  put_be16(&frame[2], 0x0000);
+  put_be16(&frame[4], 1 + pdu_len);
   frame[6] = uid;
   memcpy(frame + 7, pdu, pdu_len);
   const ssize_t total = 7 + pdu_len;
@@ -746,7 +767,8 @@ void SunspecComponent::apply_power_limit_() {
 
 #ifdef USE_SUNSPEC_POWER_LIMIT_NUMBER
   if (this->power_limit_number_ != nullptr) {
-    // Route through the number entity: 0–100 = limit %, 110 = unlimited
+    // Route through the number entity: 0–100 = limit %, 110 = unlimited. Config validation
+    // (POWER_LIMIT_NUMBER_DISABLED in __init__.py) makes sure the number's range accepts both
     auto call = this->power_limit_number_->make_call();
     call.set_value(enabled ? pct : 110.0f);
     call.perform();

@@ -1,5 +1,6 @@
 import esphome.codegen as cg
-from esphome.components import sensor
+from esphome.components import sensor, socket
+from esphome.components.const import CONF_ALLOWED_IPS
 import esphome.config_validation as cv
 from esphome.const import CONF_CURRENT, CONF_ID, CONF_PORT, CONF_VOLTAGE
 from esphome.types import ConfigType
@@ -20,6 +21,9 @@ CONF_ENERGY_EXP_T1 = "energy_export_t1"
 CONF_ENERGY_EXP_T2 = "energy_export_t2"
 CONF_SERIAL_NUMBER = "serial_number"
 CONF_DATA_TIMEOUT = "data_timeout"
+
+# Simultaneous Modbus TCP clients (MAX_CLIENTS in grid_meter.h)
+MAX_CLIENTS = 2
 
 # Optional per-phase keys; configuring a phase group enables 3-phase (3P.n) emulation.
 # Keys are (voltage, current, power_import, power_export) per phase, passed to
@@ -47,6 +51,13 @@ def _phase_schema() -> dict:
     return schema
 
 
+def _consume_sockets(config: ConfigType) -> ConfigType:
+    """Register the server's sockets, so the platform sizes the lwIP pools for them."""
+    socket.consume_sockets(MAX_CLIENTS, DOMAIN)(config)
+    socket.consume_sockets(1, DOMAIN, socket.SocketType.TCP_LISTEN)(config)
+    return config
+
+
 CONFIG_SCHEMA = cv.All(
     cv.Schema(
         {
@@ -64,9 +75,11 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(
                 CONF_DATA_TIMEOUT, default="30s"
             ): cv.positive_time_period_milliseconds,
+            cv.Optional(CONF_ALLOWED_IPS): socket.IPV4_ALLOW_SCHEMA,
             **_phase_schema(),
         }
     ).extend(cv.COMPONENT_SCHEMA),
+    _consume_sockets,
     cv.require_esphome_version(2026, 12, 0),
 )
 
@@ -101,8 +114,9 @@ async def to_code(config: ConfigType) -> None:
             pe = await cg.get_variable(config[pe_key])
             cg.add(var.set_phase_sensors(phase, v, c, pi, pe))
 
-    if (serial := config.get(CONF_SERIAL_NUMBER)) is not None:
-        cg.add(var.set_serial_number(serial))
+    cg.add_optional(var.set_serial_number, config.get(CONF_SERIAL_NUMBER))
     cg.add(var.set_data_timeout(config[CONF_DATA_TIMEOUT].total_milliseconds))
+
+    socket.add_ipv4_allow(var.set_allow, config.get(CONF_ALLOWED_IPS), config[CONF_ID])
 
     await cg.register_component(var, config)

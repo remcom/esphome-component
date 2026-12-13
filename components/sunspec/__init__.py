@@ -1,11 +1,14 @@
 from esphome import automation
 import esphome.codegen as cg
-from esphome.components import modbus_controller, number, sensor
+from esphome.components import modbus_controller, number, sensor, socket
+from esphome.components.const import CONF_ALLOWED_IPS
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_ADDRESS,
     CONF_ID,
     CONF_MAX_CONNECTIONS,
+    CONF_MAX_VALUE,
+    CONF_MIN_VALUE,
     CONF_MODEL,
     CONF_PORT,
     CONF_TEMPERATURE,
@@ -49,6 +52,10 @@ CONF_ON_POWER_LIMIT = "on_power_limit"
 # Largest rated power that still fits the 16-bit power registers at the maximum scale factor
 MAX_RATED_POWER = 2_000_000
 
+# Values sent to power_limit_number_id: 0-100 = limit in %, 110 = limit disabled
+POWER_LIMIT_NUMBER_MIN = 0
+POWER_LIMIT_NUMBER_DISABLED = 110
+
 PHASE_SENSOR_KEYS = [
     CONF_AC_CURRENT_PHASE_A,
     CONF_AC_CURRENT_PHASE_B,
@@ -82,6 +89,13 @@ def _validate_phases(config: ConfigType) -> ConfigType:
     return config
 
 
+def _consume_sockets(config: ConfigType) -> ConfigType:
+    """Register the server's sockets, so the platform sizes the lwIP pools for them."""
+    socket.consume_sockets(config[CONF_MAX_CONNECTIONS], DOMAIN)(config)
+    socket.consume_sockets(1, DOMAIN, socket.SocketType.TCP_LISTEN)(config)
+    return config
+
+
 CONFIG_SCHEMA = cv.All(
     cv.Schema(
         {
@@ -89,6 +103,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_PORT, default=502): cv.port,
             cv.Optional(CONF_MAX_CONNECTIONS, default=4): cv.int_range(min=1, max=8),
             cv.Optional(CONF_ADDRESS, default=1): cv.int_range(min=1, max=247),
+            cv.Optional(CONF_ALLOWED_IPS): socket.IPV4_ALLOW_SCHEMA,
             # After this long without a sensor update, its registers report
             # "not implemented" and the inverter state falls back to Off (0 disables)
             cv.Optional(
@@ -132,6 +147,7 @@ CONFIG_SCHEMA = cv.All(
     ).extend(cv.COMPONENT_SCHEMA),
     cv.has_at_most_one_key(CONF_POWER_LIMIT_NUMBER_ID, CONF_MODBUS_CONTROLLER_ID),
     _validate_phases,
+    _consume_sockets,
     cv.require_esphome_version(2026, 12, 0),
 )
 
@@ -151,6 +167,32 @@ def _final_validate(config: ConfigType) -> None:
         raise cv.Invalid(
             f"sunspec and grid_meter are both configured on port {config[CONF_PORT]}; "
             "give one of them a different port"
+        )
+    if (number_id := config.get(CONF_POWER_LIMIT_NUMBER_ID)) is not None:
+        _validate_power_limit_number(fv.get_declaring_config(number_id))
+
+
+def _validate_power_limit_number(number_config: ConfigType) -> None:
+    """The number must accept 0 (0 % limit) and 110 (limit disabled).
+
+    A number call outside min_value/max_value is dropped with only a warning, so a
+    number with max_value: 100 would never leave curtailment.
+    """
+    if (
+        max_value := number_config.get(CONF_MAX_VALUE)
+    ) is not None and max_value < POWER_LIMIT_NUMBER_DISABLED:
+        raise cv.Invalid(
+            f"{CONF_POWER_LIMIT_NUMBER_ID} needs {CONF_MAX_VALUE} of at least "
+            f"{POWER_LIMIT_NUMBER_DISABLED} (sent to disable the limit), got {max_value}",
+            path=[CONF_POWER_LIMIT_NUMBER_ID],
+        )
+    if (
+        min_value := number_config.get(CONF_MIN_VALUE)
+    ) is not None and min_value > POWER_LIMIT_NUMBER_MIN:
+        raise cv.Invalid(
+            f"{CONF_POWER_LIMIT_NUMBER_ID} needs {CONF_MIN_VALUE} of at most "
+            f"{POWER_LIMIT_NUMBER_MIN} (a 0 % limit), got {min_value}",
+            path=[CONF_POWER_LIMIT_NUMBER_ID],
         )
 
 
@@ -193,8 +235,7 @@ async def to_code(config: ConfigType) -> None:
         (CONF_DC_VOLTAGE, var.set_dc_voltage),
         (CONF_DC_CURRENT, var.set_dc_current),
     ):
-        if (sensor_id := config.get(conf_key)) is not None:
-            cg.add(setter(await cg.get_variable(sensor_id)))
+        await cg.add_variable(setter, config.get(conf_key))
 
     # Write-back code is compiled in only when configured, so configs without
     # modbus_controller / number don't need those components
@@ -205,7 +246,9 @@ async def to_code(config: ConfigType) -> None:
 
     if (number_id := config.get(CONF_POWER_LIMIT_NUMBER_ID)) is not None:
         cg.add_define("USE_SUNSPEC_POWER_LIMIT_NUMBER")
-        cg.add(var.set_power_limit_number(await cg.get_variable(number_id)))
+        await cg.add_variable(var.set_power_limit_number, number_id)
+
+    socket.add_ipv4_allow(var.set_allow, config.get(CONF_ALLOWED_IPS), config[CONF_ID])
 
     for conf in config.get(CONF_ON_POWER_LIMIT, []):
         await automation.build_callback_automation(

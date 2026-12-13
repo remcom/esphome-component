@@ -45,7 +45,10 @@ configuration is not compatible with the original components.
 - **Siekoo font removed.** Its license (CC-BY-NC-ND-4.0) does not allow modified copies; `seg7alpha` is
   the default.
 - **ESPHome 2026.12 conventions** (naming, `constexpr`, `sensor_schema` presets, deep sleep wake cause
-  from the `deep_sleep` component); requires ESPHome 2026.12.0 or newer.
+  from the `deep_sleep` component, `setup_output_pin()`); requires ESPHome 2026.12.0 or newer.
+- **Wi-Fi really stays off on skipped wakes.** Wi-Fi is kept from starting (`enable_on_boot` off)
+  instead of disabled before it was set up, which it then undid. A button press that coincides with
+  the sleep timer still counts as a button wake on ESP-IDF 6.
 
 ## Installation
 

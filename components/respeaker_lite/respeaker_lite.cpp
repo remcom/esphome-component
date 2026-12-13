@@ -11,7 +11,7 @@
 
 namespace esphome::respeaker_lite {
 
-static const char *const TAG = "respeaker_lite";
+ESPHOME_LOG_TAG(TAG, "respeaker_lite");
 
 static constexpr uint8_t version_major(uint32_t version) { return (version >> 16) & 0xFF; }
 static constexpr uint8_t version_minor(uint32_t version) { return (version >> 8) & 0xFF; }
@@ -145,6 +145,7 @@ void RespeakerLite::start_dfu_update() {
   this->dfu_last_ready_ms_ = now;
   this->dfu_last_progress_ms_ = now;
   this->dfu_start_ms_ = now;
+  this->high_freq_.start();
   this->enable_loop();
 }
 
@@ -228,6 +229,7 @@ void RespeakerLite::dfu_step_(uint32_t now) {
       }
       ESP_LOGI(TAG, "Firmware update complete");
       this->dfu_phase_ = DfuPhase::IDLE;
+      this->high_freq_.stop();
       this->set_ready_();
       this->dfu_end_callback_.call();
       return;
@@ -239,6 +241,7 @@ void RespeakerLite::dfu_step_(uint32_t now) {
 
 void RespeakerLite::dfu_fail_(DfuError error) {
   this->dfu_phase_ = DfuPhase::IDLE;
+  this->high_freq_.stop();
   this->dfu_error_callback_.call(error);
   // The XMOS has no valid firmware or an unknown one now: no audio until it is flashed again
   this->mark_failed(LOG_STR("XMOS firmware update failed"));
@@ -340,8 +343,8 @@ bool RespeakerLite::dfu_set_alternate_() {
 void RespeakerLite::poll_mic_mute_() {
 #ifdef USE_BINARY_SENSOR
   const uint8_t request[] = {CONFIGURATION_SERVICER_RESID, CONFIGURATION_CMD_MIC_MUTE | COMMAND_READ_BIT, 1};
-  // status, mute state
-  uint8_t response[2];
+  // status, mute state; zeroed so a failed read leaves no garbage for the analyzer to flag
+  uint8_t response[2]{};
   const bool ok = this->write(request, sizeof(request)) == i2c::ERROR_OK &&
                   this->read(response, sizeof(response)) == i2c::ERROR_OK && response[0] == CONTROL_STATUS_DONE;
   if (this->status_comm_result(ok, LOG_STR("Reading the mic mute state failed")))

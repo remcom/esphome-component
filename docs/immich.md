@@ -47,7 +47,8 @@ immich:
   update_interval: 30s
 
 display:
-  - platform: ili9xxx
+  - platform: mipi_spi
+    model: ILI9342
     # ...
     lambda: |-
       it.image(0, 0, id(slideshow_image));
@@ -112,15 +113,18 @@ script:
    `on_download_finished` / `on_error` automations as usual.
 3. If the previous photo is still loading when the next one is due, that turn is skipped.
 
-A failed request, an HTTP error, an unexpected response or an empty album sets a warning status on
-the component (with a log message); the next successful photo clears it.
+A failed request, no response within the `http_request` timeout, an HTTP error, an unexpected
+response or an empty album sets a warning status on the component (with a log message and a short
+reason: "Image search failed", "Invalid search response" or "No image in album"); the next
+successful photo clears it.
 
 ## Scope / Limitations
 
 - The search request runs without blocking the main loop on ESP-IDF 5.5.3 or later, apart from the
-  DNS lookup and connection to a new host and the TLS handshake. On Arduino and older ESP-IDF versions
-  `http_request` still blocks until the server answers, at most for its timeout. The photo download
-  itself does not block.
+  DNS lookup and connection to a new host and the TLS handshake. This includes the Arduino framework:
+  on ESP32 `http_request` uses the ESP-IDF HTTP client there too, and Arduino 4.0 (the default since
+  ESPHome 2026.12) is built on ESP-IDF 6.1. Only on ESP-IDF older than 5.5.3 does `http_request` block
+  until the server answers, at most for its timeout. The photo download itself does not block.
 - The search response may be at most 4 KiB; that is several times what one asset without EXIF and
   people data takes.
 - Immich preview images are large (1440 px on the long side by default). Decoding them needs a lot

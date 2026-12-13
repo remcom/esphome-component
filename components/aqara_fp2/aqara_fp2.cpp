@@ -13,7 +13,7 @@
 
 namespace esphome::aqara_fp2 {
 
-static const char *const TAG = "aqara_fp2";
+ESPHOME_LOG_TAG(TAG, "aqara_fp2");
 
 // Transport framing constants.
 static constexpr uint8_t FRAME_SYNC = 0x55;
@@ -118,7 +118,8 @@ void FP2Component::perform_reset_() {
   }
   ESP_LOGD(TAG, "Resetting radar");
   setup_output_pin(this->reset_pin_, false);
-  this->set_timeout(RESET_PULSE_MS, [this]() { this->reset_pin_->digital_write(true); });
+  // Named, so a reset during a running pulse restarts the full pulse instead of being cut short
+  this->set_timeout("radar_reset", RESET_PULSE_MS, [this]() { this->reset_pin_->digital_write(true); });
 }
 
 void FP2Component::loop() {
@@ -134,10 +135,7 @@ void FP2Component::loop() {
 #endif
   if (this->available() > 0) {
     this->rx_last_byte_ms_ = now;
-    uint8_t byte;
-    while (this->available() > 0 && this->read_byte(&byte)) {
-      this->handle_incoming_byte_(byte);
-    }
+    this->read_available([this](uint8_t byte) { this->handle_incoming_byte_(byte); });
   } else if (this->rx_state_ != RxState::RX_STATE_SYNC && now - this->rx_last_byte_ms_ > RX_BYTE_TIMEOUT_MS) {
     // Drop a truncated frame instead of reading the next frame's bytes into it.
     ESP_LOGV(TAG, "Incomplete frame, resynchronizing");
@@ -162,21 +160,17 @@ void FP2Component::start_configuration_() {
   // unknown while location reporting is off.
 #ifdef USE_SENSOR
   if (this->location_reporting_active_) {
-    this->target_count_sensor_.publish(0);
+    this->target_count_sensor_.publish_state_if_not_dup(0);
   }
 #endif
 #ifdef USE_BINARY_SENSOR
-  if (this->presence_binary_sensor_ != nullptr) {
-    this->presence_binary_sensor_->publish_state(false);
-  }
+  PUBLISH_STATE(this->presence_binary_sensor_, false);
   this->set_motion_(this->motion_binary_sensor_, this->motion_timer_, false);
   if (this->target_binary_sensor_ != nullptr && this->location_reporting_active_) {
     this->target_binary_sensor_->publish_state(false);
   }
   for (auto &zone : this->zones_) {
-    if (zone.presence != nullptr) {
-      zone.presence->publish_state(false);
-    }
+    PUBLISH_STATE(zone.presence, false);
     this->set_motion_(zone.motion, zone.motion_timer, false);
   }
 #endif
@@ -467,7 +461,7 @@ void FP2Component::publish_unknown_states_() {
   }
 #endif
 #ifdef USE_SENSOR
-  this->radar_temperature_sensor_.publish_unknown();
+  this->radar_temperature_sensor_.publish_state_unknown();
 #endif
   this->publish_location_unknown_();
 }
@@ -475,12 +469,12 @@ void FP2Component::publish_unknown_states_() {
 void FP2Component::publish_location_unknown_() {
 #ifdef USE_SENSOR
   for (uint8_t i = 0; i < MAX_TARGETS; i++) {
-    this->target_x_sensors_[i].publish_unknown();
-    this->target_y_sensors_[i].publish_unknown();
-    this->target_z_sensors_[i].publish_unknown();
-    this->target_speed_sensors_[i].publish_unknown();
+    this->target_x_sensors_[i].publish_state_unknown();
+    this->target_y_sensors_[i].publish_state_unknown();
+    this->target_z_sensors_[i].publish_state_unknown();
+    this->target_speed_sensors_[i].publish_state_unknown();
   }
-  this->target_count_sensor_.publish_unknown();
+  this->target_count_sensor_.publish_state_unknown();
 #endif
 #ifdef USE_BINARY_SENSOR
   if (this->target_binary_sensor_ != nullptr) {
@@ -632,9 +626,7 @@ void FP2Component::handle_report_(AttrId attr_id) {
     case AttrId::ATTR_ID_PRESENCE_DETECT:
       if (len == 4 && payload[2] == 0x00) {
         const bool present = payload[3] != 0;
-        if (this->presence_binary_sensor_ != nullptr) {
-          this->presence_binary_sensor_->publish_state(present);
-        }
+        PUBLISH_STATE(this->presence_binary_sensor_, present);
         if (!present) {
           this->set_motion_(this->motion_binary_sensor_, this->motion_timer_, false);
         }
@@ -653,9 +645,7 @@ void FP2Component::handle_report_(AttrId attr_id) {
         this->set_motion_(zone.motion, zone.motion_timer, state);
         return;
       }
-      if (zone.presence != nullptr) {
-        zone.presence->publish_state(state);
-      }
+      PUBLISH_STATE(zone.presence, state);
       if (!state) {
         this->set_motion_(zone.motion, zone.motion_timer, false);
       }
@@ -670,7 +660,8 @@ void FP2Component::handle_report_(AttrId attr_id) {
 #ifdef USE_SENSOR
     case AttrId::ATTR_ID_TEMPERATURE:
       if (len == 5 && payload[2] == 0x01) {
-        this->radar_temperature_sensor_.publish(static_cast<int16_t>(encode_uint16(payload[3], payload[4])));
+        this->radar_temperature_sensor_.publish_state_if_not_dup(
+            static_cast<int16_t>(encode_uint16(payload[3], payload[4])));
       }
       return;
 #endif
@@ -699,23 +690,22 @@ void FP2Component::handle_location_report_() {
     if (i < count && offset + TARGET_RECORD_LEN <= this->rx_len_) {
       // Record layout: id(1) x(2) y(2) z(2) velocity(2) snr(2) classifier(1) posture(1) active(1).
       const uint8_t *record = payload + offset;
-      this->target_x_sensors_[i].publish(static_cast<int16_t>(encode_uint16(record[1], record[2])));
-      this->target_y_sensors_[i].publish(static_cast<int16_t>(encode_uint16(record[3], record[4])));
-      this->target_z_sensors_[i].publish(static_cast<int16_t>(encode_uint16(record[5], record[6])));
-      this->target_speed_sensors_[i].publish(static_cast<int16_t>(encode_uint16(record[7], record[8])));
+      this->target_x_sensors_[i].publish_state_if_not_dup(static_cast<int16_t>(encode_uint16(record[1], record[2])));
+      this->target_y_sensors_[i].publish_state_if_not_dup(static_cast<int16_t>(encode_uint16(record[3], record[4])));
+      this->target_z_sensors_[i].publish_state_if_not_dup(static_cast<int16_t>(encode_uint16(record[5], record[6])));
+      this->target_speed_sensors_[i].publish_state_if_not_dup(
+          static_cast<int16_t>(encode_uint16(record[7], record[8])));
     } else {
-      this->target_x_sensors_[i].publish_unknown();
-      this->target_y_sensors_[i].publish_unknown();
-      this->target_z_sensors_[i].publish_unknown();
-      this->target_speed_sensors_[i].publish_unknown();
+      this->target_x_sensors_[i].publish_state_unknown();
+      this->target_y_sensors_[i].publish_state_unknown();
+      this->target_z_sensors_[i].publish_state_unknown();
+      this->target_speed_sensors_[i].publish_state_unknown();
     }
   }
-  this->target_count_sensor_.publish(count);
+  this->target_count_sensor_.publish_state_if_not_dup(count);
 #endif
 #ifdef USE_BINARY_SENSOR
-  if (this->target_binary_sensor_ != nullptr) {
-    this->target_binary_sensor_->publish_state(count > 0);
-  }
+  PUBLISH_STATE(this->target_binary_sensor_, count > 0);
 #endif
 }
 
@@ -739,9 +729,7 @@ void FP2Component::handle_movement_(uint8_t value) {
 void FP2Component::set_motion_(binary_sensor::BinarySensor *sens, MotionTimer &timer, bool detected) {
   timer.active = detected;
   timer.last_event_ms = App.get_loop_component_start_time();
-  if (sens != nullptr) {
-    sens->publish_state(detected);
-  }
+  PUBLISH_STATE(sens, detected);
 }
 
 void FP2Component::expire_motion_(uint32_t now) {
@@ -837,13 +825,13 @@ void FP2Component::dump_config() {
   LOG_BINARY_SENSOR("  ", "Has target", this->target_binary_sensor_);
 #endif
 #ifdef USE_SENSOR
-  LOG_SENSOR("  ", "Target count", this->target_count_sensor_.get_sensor());
-  LOG_SENSOR("  ", "Radar temperature", this->radar_temperature_sensor_.get_sensor());
+  LOG_SENSOR_WITH_DEDUP("  ", "Target count", this->target_count_sensor_);
+  LOG_SENSOR_WITH_DEDUP("  ", "Radar temperature", this->radar_temperature_sensor_);
   for (uint8_t i = 0; i < MAX_TARGETS; i++) {
-    LOG_SENSOR("  ", "Target X", this->target_x_sensors_[i].get_sensor());
-    LOG_SENSOR("  ", "Target Y", this->target_y_sensors_[i].get_sensor());
-    LOG_SENSOR("  ", "Target Z", this->target_z_sensors_[i].get_sensor());
-    LOG_SENSOR("  ", "Target speed", this->target_speed_sensors_[i].get_sensor());
+    LOG_SENSOR_WITH_DEDUP("  ", "Target X", this->target_x_sensors_[i]);
+    LOG_SENSOR_WITH_DEDUP("  ", "Target Y", this->target_y_sensors_[i]);
+    LOG_SENSOR_WITH_DEDUP("  ", "Target Z", this->target_z_sensors_[i]);
+    LOG_SENSOR_WITH_DEDUP("  ", "Target speed", this->target_speed_sensors_[i]);
   }
 #endif
 #ifdef USE_TEXT_SENSOR

@@ -81,13 +81,15 @@ esp32:
   cpu_frequency: 240MHz
   framework:
     type: esp-idf
+    advanced:
+      # Run instructions and read-only data from PSRAM: considerably speeds up
+      # micro_wake_word, keeps code running during flash writes, and lets
+      # i2s_audio use smaller speaker DMA buffers, which saves internal RAM
+      execute_from_psram: true
     sdkconfig_options:
       CONFIG_ESP32S3_DATA_CACHE_64KB: "y"
       CONFIG_ESP32S3_DATA_CACHE_LINE_64B: "y"
       CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB: "y"
-      # Run instructions and read-only data from PSRAM: considerably speeds up micro_wake_word
-      CONFIG_SPIRAM_RODATA: "y"
-      CONFIG_SPIRAM_FETCH_INSTRUCTIONS: "y"
       CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC: "y"
 
 psram:
@@ -525,7 +527,8 @@ micro_wake_word:
   id: mww
   # Do NOT set `prefer_internal_ram: true`: on 2026.11 it left only 6-12 kB of
   # internal heap, after which the speaker crackled at idle and the wake word
-  # stopped responding.
+  # stopped responding. Not re-tested since execute_from_psram shrank the
+  # speaker DMA buffers (2026.12).
   microphone:
     microphone: mics_16k
     channels: 1
