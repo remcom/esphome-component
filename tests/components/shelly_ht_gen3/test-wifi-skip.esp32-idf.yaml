@@ -1,0 +1,61 @@
+# Deep sleep with Wi-Fi on every 5th wake and a button wake, on the H&T's ESP32-C3
+esphome:
+  name: shelly-ht-gen3-wifi-skip
+
+esp32:
+  variant: esp32c3
+  framework:
+    type: esp-idf
+
+wifi:
+  ssid: test
+  password: password1
+
+api:
+
+logger:
+
+external_components:
+  - source:
+      type: local
+      path: ../../../components
+
+i2c:
+  sda: GPIO6
+  scl: GPIO7
+
+deep_sleep:
+  id: deep_sleep_control
+  run_duration: 30s
+  sleep_duration: 15min
+  wakeup_pin:
+    number: GPIO4
+    inverted: true
+    allow_other_uses: true
+
+sensor:
+  - platform: template
+    id: temperature
+    lambda: return 21.5;
+  - platform: template
+    id: humidity
+    lambda: return 48;
+
+binary_sensor:
+  - platform: gpio
+    id: button
+    pin:
+      number: GPIO4
+      inverted: true
+      allow_other_uses: true
+
+shelly_ht_gen3:
+  id: ht
+  reset_pin: GPIO1
+  busy_pin: GPIO2
+  enable_pin: GPIO3
+  temperature_sensor: temperature
+  humidity_sensor: humidity
+  wifi_update_every: 5
+  on_ready:
+    - deep_sleep.enter: deep_sleep_control

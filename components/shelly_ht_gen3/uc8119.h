@@ -5,6 +5,7 @@
 // and the license text.
 
 #include "esphome/components/i2c/i2c.h"
+#include "esphome/core/gpio.h"
 #include "esphome/core/hal.h"
 
 #include <array>
@@ -68,6 +69,9 @@ class UC8119 {
       : device_(device), reset_pin_(reset_pin), busy_pin_(busy_pin) {}
 
   void set_enable_pin(GPIOPin *pin) { this->enable_pin_ = pin; }
+  GPIOPin *get_reset_pin() const { return this->reset_pin_; }
+  GPIOPin *get_busy_pin() const { return this->busy_pin_; }
+  GPIOPin *get_enable_pin() const { return this->enable_pin_; }
   void set_full_update_every(uint32_t count) { this->full_update_every_ = count; }
   void set_ghost_clear_interval(uint32_t ms) { this->ghost_clear_interval_ms_ = ms; }
 
