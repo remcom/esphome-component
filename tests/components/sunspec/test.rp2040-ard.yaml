@@ -4,3 +4,10 @@ substitutions:
 packages:
   base: !include ../common/rp2040-ard.yaml
   sunspec: !include common.yaml
+
+# api and ota take the RP2's two default listen PCBs; sunspec registers its own
+# sockets (socket.consume_sockets), so lwIP gets a third listen PCB
+api:
+
+ota:
+  - platform: esphome

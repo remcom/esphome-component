@@ -7,7 +7,7 @@ import pytest
 
 import esphome.config_validation as cv
 import esphome.final_validate as fv
-from esphome.types import ConfigType
+from esphome.types import ID, ConfigType
 
 MINIMAL = {
     "manufacturer": "Solis",
@@ -140,3 +140,62 @@ def test_port_clash_with_grid_meter_rejected(sunspec: ModuleType) -> None:
     with pytest.raises(cv.Invalid, match="grid_meter"):
         _final_validate(sunspec, {"sunspec": [conf], "grid_meter": {"port": 502}}, conf)
     _final_validate(sunspec, {"sunspec": [conf], "grid_meter": {"port": 5020}}, conf)
+
+
+class FakeFullConfig(dict):
+    """A full config whose power_limit number is declared at number[0]."""
+
+    def __init__(self, sunspec_config: ConfigType, number_config: ConfigType) -> None:
+        super().__init__(sunspec=[sunspec_config], number=[number_config])
+
+    def get_path_for_id(self, _id: ID) -> list[object]:
+        return ["number", 0, "id"]
+
+    def get_config_for_path(self, path: list[object]) -> ConfigType:
+        return self[path[0]][path[1]]
+
+
+@pytest.mark.parametrize(
+    ("number_config", "error"),
+    [
+        ({"min_value": 0, "max_value": 110}, None),
+        ({"min_value": -10, "max_value": 200}, None),
+        ({}, None),  # a platform without a range cannot be checked
+        ({"min_value": 0, "max_value": 100}, "max_value of at least 110"),
+        ({"min_value": 5, "max_value": 110}, "min_value of at most 0"),
+    ],
+)
+def test_power_limit_number_range(
+    sunspec: ModuleType, number_config: ConfigType, error: str | None
+) -> None:
+    """The number must accept 0 % and 110 (limit disabled), or calls are dropped."""
+    config = {"port": 502, "power_limit_number_id": ID("power_limit")}
+    full = FakeFullConfig(config, {"id": ID("power_limit"), **number_config})
+    if error is None:
+        _final_validate(sunspec, full, config)
+    else:
+        with pytest.raises(cv.Invalid, match=error):
+            _final_validate(sunspec, full, config)
+
+
+def test_allowed_ips(schema: Callable[[ConfigType], ConfigType]) -> None:
+    """allowed_ips takes IPv4 addresses and networks, not IPv6 or garbage."""
+    result = schema({**MINIMAL, "allowed_ips": "192.168.1.20"})
+    assert [str(net) for net in result["allowed_ips"]] == ["192.168.1.20/32"]
+    assert "allowed_ips" not in schema(dict(MINIMAL))
+    for bad in ("fe80::1", "not-an-ip"):
+        with pytest.raises(cv.Invalid):
+            schema({**MINIMAL, "allowed_ips": bad})
+
+
+def test_sockets_registered(schema: Callable[[ConfigType], ConfigType]) -> None:
+    """Each instance registers max_connections client sockets and 1 listening socket."""
+    from esphome.components import socket
+    from esphome.core import CORE
+
+    CORE.data.pop(socket.KEY_SOCKET_CONSUMERS_TCP, None)
+    CORE.data.pop(socket.KEY_SOCKET_CONSUMERS_TCP_LISTEN, None)
+    schema({**MINIMAL, "max_connections": 3})
+    schema({**MINIMAL, "port": 1502})  # default max_connections: 4
+    assert CORE.data[socket.KEY_SOCKET_CONSUMERS_TCP] == {"sunspec": 7}
+    assert CORE.data[socket.KEY_SOCKET_CONSUMERS_TCP_LISTEN] == {"sunspec": 2}

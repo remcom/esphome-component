@@ -42,6 +42,8 @@ sunspec:
   address: 1               # reported in the Model 1 DA register (any unit ID is served)
   max_connections: 4       # 1-8 simultaneous TCP clients
   stale_timeout: 5min      # report sensors as unavailable after this; 0s disables
+  allowed_ips:             # optional: only these clients may connect
+    - 192.168.1.20         # e.g. the energy manager
 
   # Device identification (shown to SunSpec clients)
   manufacturer: "Solis"
@@ -111,7 +113,8 @@ number:
 |-----|----------|-------------|
 | `port` | no | TCP port to listen on (default `502`) |
 | `address` | no | Modbus unit address reported in the Model 1 DA register, 1–247 (default `1`); requests for any unit ID are served |
-| `max_connections` | no | Simultaneous TCP clients, 1–8 (default `4`) |
+| `max_connections` | no | Simultaneous TCP clients, 1–8 (default `4`). Registered with ESPHome together with the listening socket, so the platform sizes its lwIP socket pools for them |
+| `allowed_ips` | no | IPv4 addresses or networks (`192.168.1.20`, `192.168.1.0/24`) that may connect; others are closed at once (logged at most every 5 s). Default: any client. Recommended, since power limit writes are unauthenticated |
 | `stale_timeout` | no | Mark sensor values "not implemented" after no update for this long (default `5min`, `0s` disables) |
 | `manufacturer` | yes | Manufacturer string (ASCII, max 32 chars) |
 | `model` | yes | Model string (ASCII, max 32 chars) |
@@ -130,7 +133,7 @@ number:
 | `dc_power` | no | ESPHome sensor ID for DC power (W) |
 | `dc_voltage` | no | ESPHome sensor ID for DC voltage (V) |
 | `dc_current` | no | ESPHome sensor ID for DC current (A) |
-| `power_limit_number_id` | no | ESPHome `number` entity ID to route power limit through (recommended). Cannot be combined with `modbus_controller_id` |
+| `power_limit_number_id` | no | ESPHome `number` entity ID to route power limit through (recommended). Cannot be combined with `modbus_controller_id`. The number must accept `0` and `110` (`min_value` ≤ 0, `max_value` ≥ 110): a value outside its range is dropped, so a number with `max_value: 100` would never leave curtailment. Config validation checks this |
 | `modbus_controller_id` | no | ID of your `modbus_controller` component (required together with `power_limit_register`) |
 | `power_limit_register` | no | RS485 register address (0–65535) for direct power limit write (legacy; required together with `modbus_controller_id`) |
 | `on_power_limit` | no | Automation triggered on limit commands; provides `level` (float, %) and `enabled` (bool) |
@@ -172,7 +175,7 @@ On ESP32 reboot, `WMaxLim_Ena` defaults to `0` and `WMaxLimPct` defaults to `100
 - No persistent energy counter across reboots
 - Only `WMaxLimPct_RvrtTms` is acted upon; the other Model 123 window/ramp timers (`*_WinTms`, `*_RmpTms`) are stored but ignored
 - No phase-to-phase voltages (PPVphAB/BC/CA report "not implemented")
-- No authentication — Modbus TCP is unauthenticated by design; run it on a trusted network segment
+- No authentication — Modbus TCP is unauthenticated by design; run it on a trusted network segment and restrict clients with `allowed_ips`
 - Multiple `sunspec:` instances are supported, but each needs a unique `port`, which must also differ from a `grid_meter` on the same device
 
 ## Running tests
