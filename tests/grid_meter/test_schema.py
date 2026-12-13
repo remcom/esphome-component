@@ -4,6 +4,8 @@ Run: pytest tests/grid_meter/test_schema.py -v
 """
 
 from collections.abc import Callable
+from pathlib import Path
+import re
 from types import ModuleType
 
 import pytest
@@ -77,3 +79,41 @@ def test_data_timeout_zero_disables(schema: Callable[[ConfigType], ConfigType]) 
         schema({**REQUIRED, "data_timeout": "0s"})["data_timeout"].total_milliseconds
         == 0
     )
+
+
+def test_allowed_ips(schema: Callable[[ConfigType], ConfigType]) -> None:
+    """allowed_ips takes IPv4 addresses and networks, not IPv6 or garbage."""
+    result = schema({**REQUIRED, "allowed_ips": ["192.168.1.0/24", "10.0.0.5"]})
+    assert [str(net) for net in result["allowed_ips"]] == [
+        "192.168.1.0/24",
+        "10.0.0.5/32",
+    ]
+    assert "allowed_ips" not in schema(dict(REQUIRED))
+    for bad in ("fe80::1", "not-an-ip", "192.168.1.300"):
+        with pytest.raises(cv.Invalid):
+            schema({**REQUIRED, "allowed_ips": bad})
+
+
+def test_sockets_registered(
+    load_component: Callable[[str], ModuleType],
+    schema: Callable[[ConfigType], ConfigType],
+) -> None:
+    """The schema registers 2 client sockets and 1 listening socket for lwIP sizing."""
+    from esphome.components import socket
+    from esphome.core import CORE
+
+    grid_meter = load_component("grid_meter")
+    CORE.data.pop(socket.KEY_SOCKET_CONSUMERS_TCP, None)
+    CORE.data.pop(socket.KEY_SOCKET_CONSUMERS_TCP_LISTEN, None)
+    schema(dict(REQUIRED))
+    assert CORE.data[socket.KEY_SOCKET_CONSUMERS_TCP] == {
+        "grid_meter": grid_meter.MAX_CLIENTS
+    }
+    assert CORE.data[socket.KEY_SOCKET_CONSUMERS_TCP_LISTEN] == {"grid_meter": 1}
+    # Python's MAX_CLIENTS must match the C++ client array
+    header = (
+        Path(grid_meter.__file__).with_name("grid_meter.h").read_text(encoding="utf-8")
+    )
+    match = re.search(r"MAX_CLIENTS = (\d+);", header)
+    assert match is not None
+    assert int(match.group(1)) == grid_meter.MAX_CLIENTS

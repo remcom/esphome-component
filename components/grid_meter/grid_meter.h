@@ -3,8 +3,10 @@
 #include <memory>
 
 #include "esphome/components/sensor/sensor.h"
+#include "esphome/components/socket/ipv4_allow.h"
 #include "esphome/components/socket/socket.h"
 #include "esphome/core/component.h"
+#include "esphome/core/defines.h"
 
 namespace esphome::grid_meter {
 
@@ -12,7 +14,7 @@ namespace esphome::grid_meter {
 // All multi-register values are Reg_s32l: little-endian word order (low word at lower address)
 static constexpr uint16_t REG_COUNT = 80;         // dense array covers 0x0000-0x004F
 static constexpr uint16_t DEVICE_ID_EM24 = 1648;  // EM24DINAV23XE1X (only EM24 IDs work over TCP)
-static constexpr uint8_t MAX_CLIENTS = 2;
+static constexpr uint8_t MAX_CLIENTS = 2;         // MAX_CLIENTS in __init__.py (socket registration)
 static constexpr uint16_t MAX_BUF = 260;
 static constexpr uint32_t CLIENT_TIMEOUT_MS = 10000;
 static constexpr uint8_t NUM_PHASES = 3;
@@ -51,6 +53,9 @@ class GridMeterComponent : public Component {
   }
   void set_serial_number(const char *serial);
   void set_data_timeout(uint32_t timeout_ms) { this->data_timeout_ms_ = timeout_ms; }
+#ifdef USE_SOCKET_IPV4_ALLOW
+  void set_allow(const socket::Ipv4AllowEntry *entries, size_t count) { this->allow_.set(entries, count); }
+#endif
 
   void setup() override;
   void loop() override;
@@ -84,7 +89,8 @@ class GridMeterComponent : public Component {
 
   // Stale-data watchdog: refuse Modbus service until the first valid power reading and
   // whenever the power feed stops updating, so the Cerbo marks the meter offline instead
-  // of acting on placeholder or frozen values
+  // of acting on placeholder or frozen values. Only power publishes feed it (on_power_state_()):
+  // other sensors updating must not hide a frozen power feed.
   uint32_t data_timeout_ms_{30000};  // 0 disables the watchdog
   uint32_t last_valid_power_ms_{0};
   bool has_valid_power_{false};
@@ -97,11 +103,15 @@ class GridMeterComponent : public Component {
   uint16_t port_;
   std::unique_ptr<socket::ListenSocket> server_;
   Client clients_[MAX_CLIENTS];
+#ifdef USE_SOCKET_IPV4_ALLOW
+  socket::Ipv4Allow allow_;  // allowed_ips; empty allows every peer
+#endif
 
   // Helpers
   bool is_data_stale_(uint32_t now) const;
-  void refresh_sensors_(uint32_t now);
-  int32_t refresh_phase_(uint8_t phase, uint32_t now);  // returns net power raw (÷10 W), 0 if unavailable
+  void on_power_state_(uint8_t phase);
+  void refresh_sensors_();
+  int32_t refresh_phase_(uint8_t phase);  // returns net power raw (÷10 W), 0 if unavailable
   void accept_clients_(bool reject, uint32_t now);
   void process_client_(Client &c, uint32_t now);
   void process_frames_(Client &c);

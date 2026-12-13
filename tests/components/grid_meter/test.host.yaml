@@ -6,3 +6,7 @@ substitutions:
 packages:
   base: !include ../common/host.yaml
   grid_meter: !include common.yaml
+
+# The integration tests connect from localhost
+grid_meter:
+  allowed_ips: 127.0.0.0/8
