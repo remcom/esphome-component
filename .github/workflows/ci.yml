@@ -16,15 +16,15 @@ env:
   PYTHON_VERSION: "3.14"
   # Oldest ESPHome release the components support (cv.require_esphome_version);
   # the 2026.12.0 beta until 2026.12.0 is released: bump then
-  ESPHOME_MIN_VERSION: "2026.12.0b1"
+  ESPHOME_MIN_VERSION: "2026.12.0b3"
 
 jobs:
   lint:
     name: Lint (ruff, clang-format)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - uses: pre-commit/action@v3.0.1
@@ -33,8 +33,8 @@ jobs:
     name: clang-tidy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -45,8 +45,8 @@ jobs:
     name: Schema tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -59,7 +59,7 @@ jobs:
     outputs:
       configs: ${{ steps.list.outputs.configs }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - id: list
         run: |
           configs=$(ls tests/components/*/test*.yaml | jq -R -s -c 'split("\n") | map(select(length > 0))')
@@ -74,8 +74,8 @@ jobs:
       matrix:
         config: ${{ fromJson(needs.list-configs.outputs.configs) }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -85,7 +85,7 @@ jobs:
         env:
           CONFIG: ${{ matrix.config }}
         run: echo "platform=$(basename "$CONFIG" .yaml | sed 's/.*\.//')" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6.1.0
         with:
           path: ~/.platformio
           key: platformio-${{ steps.platform.outputs.platform }}-${{ hashFiles('requirements.txt') }}
@@ -98,8 +98,8 @@ jobs:
     name: Compile on oldest supported ESPHome (host)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - run: pip install "esphome==$ESPHOME_MIN_VERSION"
@@ -117,8 +117,8 @@ jobs:
     name: Integration tests (host build)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip

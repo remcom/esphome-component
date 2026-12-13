@@ -198,11 +198,11 @@ bool ShellyHTGen3::icon_state_(Icon icon, bool fallback) const {
 
 bool ShellyHTGen3::get_system_time(int &hour, int &minute) {
   // The system clock keeps running in deep sleep: after one SNTP sync it is valid on every wake
-  struct timeval tv {};
+  struct timeval tv{};
   gettimeofday(&tv, nullptr);
   if (tv.tv_sec < CLOCK_VALID_AFTER)
     return false;
-  struct tm tm {};
+  struct tm tm{};
   localtime_r(&tv.tv_sec, &tm);
   hour = tm.tm_hour;
   minute = tm.tm_min;

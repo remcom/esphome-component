@@ -231,7 +231,7 @@ void SunspecComponent::setup() {
     return;
   }
 
-  struct sockaddr_storage addr {};
+  struct sockaddr_storage addr{};
   socklen_t addr_len = socket::set_sockaddr_any(reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr), this->port_);
   if (addr_len == 0 || this->server_->bind(reinterpret_cast<struct sockaddr *>(&addr), addr_len) != 0) {
     this->server_ = nullptr;
@@ -327,7 +327,7 @@ void SunspecComponent::loop() {
 // Drains all pending connections, as the ready() contract requires
 void SunspecComponent::accept_clients_(uint32_t now) {
   while (true) {
-    struct sockaddr_storage addr {};
+    struct sockaddr_storage addr{};
     socklen_t addr_len = sizeof(addr);
     auto sock = this->server_->accept_loop_monitored(reinterpret_cast<struct sockaddr *>(&addr), &addr_len);
     if (sock == nullptr)
