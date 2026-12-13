@@ -15,6 +15,7 @@
 #endif
 #ifdef USE_SENSOR
 #include "esphome/components/sensor/sensor.h"
+#include "esphome/components/sensor/sensor_with_dedup.h"
 #endif
 
 #include <array>
@@ -51,7 +52,7 @@ class FP2Accel : public Component, public i2c::I2CDevice {
 #endif
 #ifdef USE_SENSOR
   // Tilt angle of the Z axis relative to vertical, in degrees.
-  SUB_SENSOR(tilt_angle)
+  SUB_SENSOR_WITH_DEDUP(tilt_angle, int16_t)
 #endif
 
  public:
@@ -87,9 +88,6 @@ class FP2Accel : public Component, public i2c::I2CDevice {
   uint8_t debounce_invalid_{0};
   uint8_t debounce_side_{0};
   uint8_t debounce_side_rev_{0};
-#ifdef USE_SENSOR
-  Deduplicator<int16_t> tilt_angle_dedup_;
-#endif
 
   // Vibration detection.
   int32_t last_energy_sum_{0};

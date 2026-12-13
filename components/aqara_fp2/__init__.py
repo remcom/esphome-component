@@ -202,9 +202,6 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_radar_timeout(config[CONF_RADAR_TIMEOUT].total_milliseconds))
     cg.add(var.set_motion_timeout(config[CONF_MOTION_TIMEOUT].total_milliseconds))
 
-    if (grid := config.get(CONF_INTERFERENCE_GRID)) is not None:
-        cg.add(var.set_interference_grid(grid))
-    if (grid := config.get(CONF_EXIT_GRID)) is not None:
-        cg.add(var.set_exit_grid(grid))
-    if (grid := config.get(CONF_EDGE_GRID)) is not None:
-        cg.add(var.set_edge_grid(grid))
+    cg.add_optional(var.set_interference_grid, config.get(CONF_INTERFERENCE_GRID))
+    cg.add_optional(var.set_exit_grid, config.get(CONF_EXIT_GRID))
+    cg.add_optional(var.set_edge_grid, config.get(CONF_EDGE_GRID))

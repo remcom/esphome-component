@@ -12,7 +12,7 @@
 
 namespace esphome::aqara_fp2 {
 
-static const char *const TAG = "aqara_fp2.accel";
+ESPHOME_LOG_TAG(TAG, "aqara_fp2.accel");
 
 // Register map of the on-board accelerometer.
 static constexpr uint8_t REG_DATA_START = 0x02;  // X/Y/Z, 2 bytes each, 12-bit left-justified
@@ -42,9 +42,8 @@ static const LogString *orientation_to_log_str(Orientation orientation) {
 static constexpr bool in_range(int16_t value, int16_t low, int16_t high) { return low <= value && value <= high; }
 
 void FP2Accel::setup() {
-  if (!this->write_byte(REG_CONFIG_A, VAL_CONFIG_A) || !this->write_byte(REG_CONFIG_B, VAL_CONFIG_B)) {
-    this->mark_failed(LOG_STR("Failed to configure accelerometer"));
-  }
+  this->setup_check(this->write_byte(REG_CONFIG_A, VAL_CONFIG_A) && this->write_byte(REG_CONFIG_B, VAL_CONFIG_B),
+                    LOG_STR("Failed to configure accelerometer"));
 }
 
 void FP2Accel::dump_config() {
@@ -60,7 +59,7 @@ void FP2Accel::dump_config() {
   LOG_BINARY_SENSOR("  ", "Vibration", this->vibration_binary_sensor_);
 #endif
 #ifdef USE_SENSOR
-  LOG_SENSOR("  ", "Tilt angle", this->tilt_angle_sensor_);
+  LOG_SENSOR_WITH_DEDUP("  ", "Tilt angle", this->tilt_angle_sensor_);
 #endif
 }
 
@@ -88,14 +87,11 @@ bool FP2Accel::read_accel_xyz_(int16_t *x, int16_t *y, int16_t *z) {
   this->read_failures_ = 0;
   this->status_clear_warning();
 
-  // Each axis is a 12-bit two's-complement value, left-justified across two bytes.
+  // Each axis is a 12-bit two's-complement value, left-justified across two bytes: the high 8 bits
+  // in the second byte, the low 4 in the high nibble of the first.
   int16_t *out[3] = {x, y, z};
   for (uint8_t axis = 0; axis < 3; axis++) {
-    uint16_t raw = static_cast<uint16_t>(data[axis * 2] >> 4) | static_cast<uint16_t>(data[axis * 2 + 1] << 4);
-    if ((raw & 0x800) != 0) {
-      raw |= 0xF000;  // sign-extend
-    }
-    *out[axis] = static_cast<int16_t>(raw);
+    *out[axis] = static_cast<int16_t>(sign_extend<12>(encode_uint12(data[axis * 2 + 1], high_nibble(data[axis * 2]))));
   }
   return true;
 }
@@ -179,14 +175,15 @@ void FP2Accel::process_samples_(int32_t acc_x, int32_t acc_y, int32_t acc_z, int
     current = angle_x < 0 ? Orientation::ORIENTATION_DOWN_TILT : Orientation::ORIENTATION_DOWN_TILT_REV;
   }
 
-  // Debounce spurious INVALID readings by holding the last stable orientation.
-  if (this->debounce_invalid_ < 30) {
-    if (current == Orientation::ORIENTATION_INVALID) {
+  // Debounce spurious INVALID readings by holding the last stable orientation for up to 30 windows.
+  // A valid window restarts the count, also after a longer invalid stretch.
+  if (current == Orientation::ORIENTATION_INVALID) {
+    if (this->debounce_invalid_ < 30) {
       this->debounce_invalid_++;
       current = this->stable_orientation_;
-    } else {
-      this->debounce_invalid_ = 0;
     }
+  } else {
+    this->debounce_invalid_ = 0;
   }
 
   Orientation stable = this->stable_orientation_;
@@ -218,10 +215,9 @@ void FP2Accel::process_samples_(int32_t acc_x, int32_t acc_y, int32_t acc_z, int
     ESP_LOGD(TAG, "Orientation %s -> %s (ax=%d ay=%d az=%d)", LOG_STR_ARG(orientation_to_log_str(previous_raw)),
              LOG_STR_ARG(orientation_to_log_str(current)), angle_x, angle_y, angle_z);
 #ifdef USE_TEXT_SENSOR
-    if (this->orientation_text_sensor_ != nullptr) {
-      this->orientation_text_sensor_->publish_state(OrientationStrings::get_progmem_str(
-          static_cast<uint8_t>(this->stable_orientation_), OrientationStrings::LAST_INDEX));
-    }
+    PUBLISH_STATE(this->orientation_text_sensor_,
+                  OrientationStrings::get_progmem_str(static_cast<uint8_t>(this->stable_orientation_),
+                                                      OrientationStrings::LAST_INDEX));
 #endif
   }
 
@@ -247,16 +243,12 @@ void FP2Accel::process_samples_(int32_t acc_x, int32_t acc_y, int32_t acc_z, int
   if (this->vibration_dedup_.next(this->vibrating_)) {
     ESP_LOGD(TAG, "Vibration %s", this->vibrating_ ? LOG_STR_LITERAL("ON") : LOG_STR_LITERAL("OFF"));
 #ifdef USE_BINARY_SENSOR
-    if (this->vibration_binary_sensor_ != nullptr) {
-      this->vibration_binary_sensor_->publish_state(this->vibrating_);
-    }
+    PUBLISH_STATE(this->vibration_binary_sensor_, this->vibrating_);
 #endif
   }
 
 #ifdef USE_SENSOR
-  if (this->tilt_angle_sensor_ != nullptr && this->tilt_angle_dedup_.next(this->output_angle_z_)) {
-    this->tilt_angle_sensor_->publish_state(this->output_angle_z_);
-  }
+  this->tilt_angle_sensor_.publish_state_if_not_dup(this->output_angle_z_);
 #endif
 }
 
