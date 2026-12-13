@@ -171,6 +171,7 @@ class SunspecComponent : public Component {
 #endif
 #ifdef USE_SUNSPEC_POWER_LIMIT_NUMBER
   number::Number *power_limit_number_{nullptr};
+  bool power_limit_number_range_ok_() const;
 #endif
   LazyCallbackManager<void(float, bool)> power_limit_callback_;  // allocates only with on_power_limit
   // Last limit forwarded to the inverter: WMaxLimPct raw value, or one of the sentinels below

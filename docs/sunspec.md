@@ -133,7 +133,7 @@ number:
 | `dc_power` | no | ESPHome sensor ID for DC power (W) |
 | `dc_voltage` | no | ESPHome sensor ID for DC voltage (V) |
 | `dc_current` | no | ESPHome sensor ID for DC current (A) |
-| `power_limit_number_id` | no | ESPHome `number` entity ID to route power limit through (recommended). Cannot be combined with `modbus_controller_id`. The number must accept `0` and `110` (`min_value` ≤ 0, `max_value` ≥ 110): a value outside its range is dropped, so a number with `max_value: 100` would never leave curtailment. Config validation checks this |
+| `power_limit_number_id` | no | ESPHome `number` entity ID to route power limit through (recommended). Cannot be combined with `modbus_controller_id`. The number must accept `0` and `110` (`min_value` ≤ 0, `max_value` ≥ 110): a value outside its range is dropped, so a number with `max_value: 100` would never leave curtailment. Config validation checks the `min_value`/`max_value` keys in YAML; a number platform that sets its bounds in code is checked at boot instead, and sunspec then fails to set up with an error in the log |
 | `modbus_controller_id` | no | ID of your `modbus_controller` component (required together with `power_limit_register`) |
 | `power_limit_register` | no | RS485 register address (0–65535) for direct power limit write (legacy; required together with `modbus_controller_id`) |
 | `on_power_limit` | no | Automation triggered on limit commands; provides `level` (float, %) and `enabled` (bool) |

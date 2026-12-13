@@ -77,6 +77,12 @@ void GridMeterComponent::setup() {
   for (auto *s : {this->energy_import_t1_, this->energy_import_t2_, this->energy_export_t1_, this->energy_export_t2_})
     s->add_on_state_callback(mark_dirty);
 
+  // Sensors may have published before this setup ran; callbacks only see later publishes
+  for (uint8_t ph = 0; ph < NUM_PHASES; ph++) {
+    if (this->power_import_[ph] != nullptr && this->power_export_[ph] != nullptr)
+      this->on_power_state_(ph);
+  }
+
   // Non-blocking TCP server; loop-monitored so incoming data wakes the main loop
   this->server_ = socket::socket_ip_loop_monitored(SOCK_STREAM, 0);
   if (this->server_ == nullptr) {

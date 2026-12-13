@@ -184,7 +184,25 @@ void SunspecComponent::init_static_registers_() {
 
 // ---------- lifecycle ----------
 
+#ifdef USE_SUNSPEC_POWER_LIMIT_NUMBER
+// The number must accept 0 (0 % limit) and 110 (limit disabled). YAML validation only sees
+// min_value/max_value keys; platforms can also set their bounds in code, so check the traits.
+bool SunspecComponent::power_limit_number_range_ok_() const {
+  auto traits = this->power_limit_number_->traits;
+  return traits.get_min_value() <= 0.0f && traits.get_max_value() >= 110.0f;
+}
+#endif
+
 void SunspecComponent::setup() {
+#ifdef USE_SUNSPEC_POWER_LIMIT_NUMBER
+  if (this->power_limit_number_ != nullptr && !this->power_limit_number_range_ok_()) {
+    ESP_LOGE(TAG, "Power limit number '%s' range %.1f..%.1f must include 0 and 110 (110 disables the limit)",
+             LOG_STR_ARG(this->power_limit_number_->get_log_name()), this->power_limit_number_->traits.get_min_value(),
+             this->power_limit_number_->traits.get_max_value());
+    this->mark_failed(LOG_STR("Power limit number range must include 0 and 110"));
+    return;
+  }
+#endif
   // Event-driven register updates: each sensor publish patches only its own
   // register slot(s). The timestamps let check_stale_slots_() report sensors
   // that stop updating as "not implemented" instead of serving frozen data.
