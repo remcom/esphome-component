@@ -12,10 +12,10 @@ spi:
   miso_pin: GPIO19
 
 display:
-  - platform: ili9xxx
+  - platform: mipi_spi
     spi_id: spi_bus
     id: immich_display
-    model: ili9342
+    model: ILI9342
     cs_pin: GPIO5
     dc_pin: GPIO13
     reset_pin: GPIO21

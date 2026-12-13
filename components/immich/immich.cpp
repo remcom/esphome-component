@@ -8,7 +8,7 @@
 
 namespace esphome::immich {
 
-static const char *const TAG = "immich";
+ESPHOME_LOG_TAG(TAG, "immich");
 
 // One asset object from the search API, without people and EXIF data, is well
 // under this size; the response is only read to extract the asset id.
@@ -59,8 +59,10 @@ void Immich::stop() {
   this->stop_poller();
 }
 
-// The search request runs from loop() without blocking it (on ESP-IDF 5.5.3 or later; elsewhere
-// http_request may still block while connecting). The image itself is downloaded by online_image.
+// The search request runs from loop() without blocking it on ESP-IDF 5.5.3 or later (ESP32 Arduino too:
+// it uses the IDF client), apart from the name lookup, TCP connect and TLS handshake to the server. On
+// older ESP-IDF http_request blocks until the server answers, at most `timeout`. The image itself is
+// downloaded by online_image.
 void Immich::show_next_() {
   if (this->is_failed())
     return;
@@ -78,7 +80,7 @@ void Immich::show_next_() {
                                           {}, this->parent_->get_timeout());
   if (this->container_ == nullptr) {
     ESP_LOGW(TAG, "Request to Immich server failed");
-    this->status_set_warning();
+    this->status_set_warning(LOG_STR("Image search failed"));
     return;
   }
   this->reading_ = false;
@@ -97,6 +99,12 @@ void Immich::loop() {
       return;
     if (progress == http_request::HttpRequestProgress::HTTP_REQUEST_PROGRESS_FAILED) {
       ESP_LOGW(TAG, "Request to Immich server failed");
+      this->finish_request_(false);
+      return;
+    }
+    if (this->container_->status_code < 0) {
+      // http_request's own code: no response within `timeout`
+      ESP_LOGW(TAG, "No response from Immich server");
       this->finish_request_(false);
       return;
     }
@@ -143,7 +151,7 @@ void Immich::finish_request_(bool ok) {
   this->container_ = nullptr;
   this->disable_loop();
   if (!ok) {
-    this->status_set_warning();
+    this->status_set_warning(LOG_STR("Image search failed"));
     return;
   }
   this->show_asset_();
@@ -155,19 +163,19 @@ void Immich::show_asset_() {
       deserializeJson(doc, this->response_buf_, this->response_len_, DeserializationOption::Filter(this->filter_));
   if (err) {
     ESP_LOGW(TAG, "Failed to parse search response: %s", err.c_str());
-    this->status_set_warning();
+    this->status_set_warning(LOG_STR("Invalid search response"));
     return;
   }
   JsonArray assets = doc.as<JsonArray>();
   const char *asset_id = assets.isNull() || assets.size() == 0 ? nullptr : assets[0]["id"].as<const char *>();
   if (asset_id == nullptr) {
     ESP_LOGW(TAG, "No image asset found in album; check the album id and API key permissions");
-    this->status_set_warning();
+    this->status_set_warning(LOG_STR("No image in album"));
     return;
   }
   if (strlen(asset_id) != ASSET_ID_LENGTH) {
     ESP_LOGW(TAG, "Unexpected asset id '%s'", asset_id);
-    this->status_set_warning();
+    this->status_set_warning(LOG_STR("Invalid search response"));
     return;
   }
   this->status_clear_warning();

@@ -6,6 +6,7 @@ from types import ModuleType
 
 import pytest
 
+from esphome import automation
 import esphome.config_validation as cv
 from esphome.types import ConfigType
 
@@ -70,3 +71,11 @@ def test_search_body(immich: ModuleType) -> None:
         "withExif": False,
         "withPeople": False,
     }
+
+
+@pytest.mark.usefixtures("immich")
+@pytest.mark.parametrize("action", ["immich.start", "immich.stop", "immich.next_image"])
+def test_actions_registered(action: str) -> None:
+    """Apply actions (no C++ classes) plus the is_running condition."""
+    assert action in automation.ACTION_REGISTRY
+    assert "immich.is_running" in automation.CONDITION_REGISTRY
