@@ -99,6 +99,9 @@ static constexpr uint32_t FRAME_GAP_US = 4100;
 #ifdef USE_THERMIA_ITEC_ECO_ROOM_SENSOR
 // A setpoint request the controller has not adopted after this many replies is dropped.
 static constexpr uint8_t MAX_SETPOINT_REPLIES = 5;
+// The display waits about 145 ms for the reply. A poll that may be older than this gets none: a late
+// reply would collide with the display's next request.
+static constexpr uint32_t REPLY_WINDOW_MS = 100;
 // Accepted room temperature input, °C.
 static constexpr float MIN_ROOM_TEMPERATURE = 0.0f;
 static constexpr float MAX_ROOM_TEMPERATURE = 40.0f;
@@ -164,14 +167,24 @@ void ThermiaItecEco::loop() {
   if (this->reply_due_) {
     this->reply_due_ = false;
     // Anything after the poll means the bus has moved on (or another sensor is answering).
-    if (this->rx_len_ == 0 && this->available() == 0)
-      this->send_room_sensor_reply_();
+    if (this->rx_len_ == 0 && this->available() == 0) {
+      const uint32_t age = millis() - this->oldest_rx_ms_;
+      if (age <= REPLY_WINDOW_MS) {
+        this->send_room_sensor_reply_();
+      } else {
+        ESP_LOGD(TAG, "Main loop held up for %" PRIu32 " ms: not answering the room sensor poll", age);
+      }
+    }
   }
 #endif
 }
 
 void ThermiaItecEco::read_bus_() {
   const uint32_t now = App.get_loop_component_start_time();
+#ifdef USE_THERMIA_ITEC_ECO_ROOM_SENSOR
+  const uint32_t previous_check = this->last_check_ms_;
+  this->last_check_ms_ = millis();
+#endif
   size_t available = this->available();
   if (available == 0) {
     // A partial frame that stopped growing is noise: skip one byte and look for the next frame.
@@ -197,6 +210,9 @@ void ThermiaItecEco::read_bus_() {
   }
   this->last_rx_ms_ = now;
   this->last_rx_us_ = micros();
+#ifdef USE_THERMIA_ITEC_ECO_ROOM_SENSOR
+  this->oldest_rx_ms_ = previous_check;
+#endif
 }
 
 size_t ThermiaItecEco::match_frame(const uint8_t *data, size_t available, bool &incomplete) {
@@ -520,6 +536,11 @@ void ThermiaItecEco::invalidate_entities_() {
     if (sens != nullptr)
       sens->invalidate_state();
   }
+#endif
+#ifdef USE_TEXT_SENSOR
+  // Text sensors have no unknown state; 0 is not a mode, so this publishes "Unknown"
+  if (this->operating_mode_text_sensor_ != nullptr && this->operating_mode_text_sensor_->has_state())
+    this->publish_operating_mode_(0);
 #endif
 }
 

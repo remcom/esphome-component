@@ -62,12 +62,15 @@ void ShellyHTGen3::read_battery_() {
     return;
 
   // The divider is only powered for the read
+  this->battery_pending_ = true;
   this->battery_power_enable_->turn_on();
   this->set_timeout("battery", BATTERY_SETTLE_MS, [this]() {
     float adc_voltage = this->battery_adc_->sample();
     this->battery_power_enable_->turn_off();
+    this->battery_pending_ = false;
     if (std::isnan(adc_voltage)) {
       ESP_LOGW(TAG, "Battery ADC read failed");
+      this->check_and_update_();
       return;
     }
     float voltage = adc_voltage * this->battery_divider_;
@@ -79,6 +82,7 @@ void ShellyHTGen3::read_battery_() {
       this->battery_voltage_sensor_->publish_state(voltage);
     if (this->battery_level_sensor_ != nullptr)
       this->battery_level_sensor_->publish_state(this->battery_level_);
+    this->check_and_update_();
   });
 #endif
 }
@@ -115,18 +119,20 @@ void ShellyHTGen3::write_text_(const DigitMap *const *digits, size_t count, cons
 void ShellyHTGen3::show_temperature(float celsius, bool fahrenheit) {
   float value = fahrenheit ? celsius * 9.0f / 5.0f + 32.0f : celsius;
   bool negative = value < 0;
-  // A negative value has two digits: the sign takes the tens digit
-  float magnitude = std::min(std::fabs(value), negative ? 9.9f : 99.9f);
+  float magnitude = std::min(std::fabs(value), negative ? 99.0f : 99.9f);
   int tenths = static_cast<int>(std::lround(magnitude * 10.0f));
   int tens = tenths / 100;
+  // The sign takes the first digit, so from -10 on there is no room for the decimal
+  bool whole = negative && tens > 0;
+  int digits = whole ? static_cast<int>(std::lround(magnitude)) : tenths;
   if (negative) {
     this->write_digit_(DIGIT_BIG_1, SEG7_MINUS);
   } else {
     this->write_digit_(DIGIT_BIG_1, tens > 0 ? SEG7_DIGITS[tens] : SEG7_BLANK);
   }
-  this->write_number_(DIGIT_BIG_2, (tenths / 10) % 10);
-  this->write_number_(DIGIT_BIG_3, tenths % 10);
-  this->show_decimal_point(true);
+  this->write_number_(DIGIT_BIG_2, (digits / 10) % 10);
+  this->write_number_(DIGIT_BIG_3, digits % 10);
+  this->show_decimal_point(!whole);
   this->show_degree(true);
   this->show_unit(fahrenheit ? 'F' : 'C');
 }
@@ -216,18 +222,21 @@ bool ShellyHTGen3::get_system_time(int &hour, int &minute) {
 void ShellyHTGen3::check_and_update_() {
   if (this->ota_active_)
     return;
+#ifdef USE_SHELLY_HT_GEN3_BATTERY
+  if (this->battery_pending_)
+    return;  // read_battery_() calls this again once it has the level
+#endif
 
   int temperature;
   int humidity;
-  if (this->temperature_sensor_->has_state() && this->humidity_sensor_->has_state()) {
-    float t = this->temperature_sensor_->state;
-    float h = this->humidity_sensor_->state;
-    if (std::isnan(t) || std::isnan(h))
-      return;
+  float t = this->temperature_sensor_->has_state() ? this->temperature_sensor_->state : NAN;
+  float h = this->humidity_sensor_->has_state() ? this->humidity_sensor_->state : NAN;
+  if (!std::isnan(t) && !std::isnan(h)) {
     temperature = static_cast<int>(std::lround(t * 10.0f));
     humidity = static_cast<int>(std::lround(h));
   } else if (this->wifi_skipped_ && rtc_state_valid()) {
-    // Wake without Wi-Fi: the clock gets redrawn with the last reading
+    // Wake without Wi-Fi: the clock gets redrawn with the last reading. Also when the sensor fails:
+    // on_ready, which ends the wake, only comes after a redraw.
     temperature = rtc_display_state.temperature;
     humidity = rtc_display_state.humidity;
   } else {

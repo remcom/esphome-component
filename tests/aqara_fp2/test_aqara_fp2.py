@@ -458,6 +458,24 @@ def test_unacknowledged_configuration_restarts_on_heartbeat(radar: FakeRadar) ->
     assert radar.expect_frame().attr == ATTR_MONITOR_MODE
 
 
+def test_reports_acknowledged_while_a_write_waits(radar: FakeRadar) -> None:
+    """An unanswered write is resent for 1.5 s; the radar's own reports cannot wait that long."""
+    radar.heartbeat()
+    write = radar.expect_frame()
+    assert write.op == OP_WRITE
+
+    radar.report(ATTR_PRESENCE_DETECT, TYPE_UINT8, b"\x01")
+    ack = radar.expect_frame(timeout=0.3)
+    assert (ack.op, ack.attr) == (OP_ACK, ATTR_PRESENCE_DETECT)
+    radar.send(OP_RESPONSE, ATTR_DEVICE_DIRECTION.to_bytes(2, "big"))
+    assert radar.expect_frame(timeout=0.3).op == OP_READ
+
+    # Neither counts as an answer to the write or as one of its resends.
+    assert radar.expect_frame(timeout=1.0).payload == write.payload
+    radar.ack(write)
+    assert radar.expect_frame().attr == EXPECTED_CONFIG[1]
+
+
 def test_watchdog_reconfigures_after_silence(radar: FakeRadar) -> None:
     radar.configure()
     radar.wait_log(r"No data from radar", timeout=RADAR_TIMEOUT_S + 3)

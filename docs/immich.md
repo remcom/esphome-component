@@ -77,7 +77,7 @@ Multiple `immich` instances can be configured, for example one per album or per 
 ```yaml
 on_...:
   - immich.start: my_immich       # show a photo now and rotate every update_interval
-  - immich.stop: my_immich        # stop rotating; the last photo stays on the image
+  - immich.stop: my_immich        # stop rotating; the last photo stays on the image (a search still running is dropped)
   - immich.next_image: my_immich  # show the next photo once, without starting or stopping
   - if:
       condition:
@@ -131,12 +131,16 @@ successful photo clears it.
   of RAM; use an ESP32 with PSRAM and set `resize` on the `online_image` to the display size.
 - Only images are shown; videos in the album are skipped. Photos are picked at random, so one can
   come up again before all photos of the album have been shown.
-- The component is compile-tested on ESP32 (ESP-IDF and Arduino). `image:` requires a display,
-  so there is no host compile test.
+- The component is compile-tested on ESP32 (ESP-IDF and Arduino) and host.
 
 ## Running tests
 
 ```bash
 pytest tests/immich/test_schema.py -v                       # schema tests, no hardware
+
+# Slideshow timing against a fake Immich server; starts the program itself
+esphome compile tests/components/immich/test-fake-server.host.yaml
+pytest tests/immich/test_host_build.py --host-builds -v
+
 esphome compile tests/components/immich/test.esp32-idf.yaml
 ```

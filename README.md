@@ -61,7 +61,8 @@ examples/<name>/           # Ready-to-use device configurations
 firmware/<name>/           # Third-party firmware a component flashes (with source and checksum)
 tests/<name>/              # Schema tests (no hardware) and integration tests (live device or host build)
 tests/components/<name>/   # Compile-test configurations per platform
-tests/conftest.py          # Shared pytest options and Modbus TCP fixtures
+tests/fake_components/     # Test-only components for host builds (I2C bus and ADC played by the test)
+tests/conftest.py          # Shared pytest options and fixtures (Modbus TCP client, host programs, fake I2C)
 ```
 
 ## Requirements
@@ -69,7 +70,7 @@ tests/conftest.py          # Shared pytest options and Modbus TCP fixtures
 ESPHome 2026.12.0 or newer. `grid_meter` and `sunspec` use ESPHome's `socket` component and are
 compile-tested on ESP32 (ESP-IDF and Arduino), ESP8266, RP2040 (Pico W) and the host platform.
 `aqara_fp2` targets the FP2's ESP32 and is compile-tested on ESP32 (ESP-IDF and Arduino) and host.
-`immich` is compile-tested on ESP32 (ESP-IDF and Arduino).
+`immich` is compile-tested on ESP32 (ESP-IDF and Arduino) and host.
 
 ## Running tests
 
@@ -90,6 +91,9 @@ esphome compile tests/components/<component>/test.esp32-idf.yaml
 
 # Integration tests against a flashed device
 pytest tests/<component>/ --device-ip=<DEVICE_IP> [--device-port=502] -v
+
+# Integration tests that start a host build themselves (compile the configs they name first)
+pytest tests/*/test_host_build.py --host-builds -v
 ```
 
 The integration tests can also run against a host build instead of hardware; see the component docs. CI

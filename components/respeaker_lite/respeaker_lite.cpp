@@ -133,7 +133,14 @@ void RespeakerLite::start_dfu_update() {
   this->dfu_begin_callback_.call();
 
   if (!this->dfu_set_alternate_()) {
-    this->dfu_fail_(DFU_ERROR_COMMUNICATION);
+    if (!this->ready_) {
+      // Boot-time update: the rest of the setup waits for the right firmware
+      this->dfu_fail_(DFU_ERROR_COMMUNICATION);
+      return;
+    }
+    ESP_LOGE(TAG, "Firmware update not started; the XMOS keeps its firmware");
+    // Deferred, so an on_error that flashes again cannot recurse
+    this->defer([this]() { this->dfu_error_callback_.call(DFU_ERROR_COMMUNICATION); });
     return;
   }
   const uint32_t now = millis();
@@ -242,9 +249,11 @@ void RespeakerLite::dfu_step_(uint32_t now) {
 void RespeakerLite::dfu_fail_(DfuError error) {
   this->dfu_phase_ = DfuPhase::IDLE;
   this->high_freq_.stop();
-  this->dfu_error_callback_.call(error);
-  // The XMOS has no valid firmware or an unknown one now: no audio until it is flashed again
+  // The XMOS has no valid firmware or an unknown one now: no audio until it is flashed again.
+  // Failed before the callback, so an on_error that flashes again is refused instead of starting an
+  // update that no loop() would run
   this->mark_failed(LOG_STR("XMOS firmware update failed"));
+  this->dfu_error_callback_.call(error);
 }
 
 void RespeakerLite::dfu_publish_progress_(uint32_t now, bool force) {

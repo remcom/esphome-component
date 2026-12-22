@@ -183,6 +183,31 @@ def test_fc06_enable_flag_must_be_boolean(client: ModbusTcpClient) -> None:
     assert read(client, 40159) == [0]
 
 
+@pytest.mark.parametrize(
+    ("register", "value"),
+    [(40154, 0), (40164, 1), (40172, 1)],
+    ids=["Conn", "OutPFSet_Ena", "VArPct_Ena"],
+)
+def test_unsupported_control_rejected(
+    client: ModbusTcpClient, register: int, value: int
+) -> None:
+    """Commands this bridge cannot carry out are refused, not silently accepted."""
+    before = read(client, register)
+    wr = client.write_register(register, value, device_id=UNIT)
+    assert wr.isError()
+    assert wr.exception_code == 0x03
+    assert read(client, register) == before
+
+
+def test_nameplate_not_implemented_values(client: ModbusTcpClient) -> None:
+    """Model 120 ratings that are not known use the SunSpec value for their type."""
+    regs = read(client, 40122, 28)
+    signed = {*range(40128, 40134), *range(40135, 40141), 40142, 40144, 40146, 40148}
+    for addr in range(40127, 40149):
+        expected = 0x8000 if addr in signed else 0xFFFF
+        assert regs[addr - 40122] == expected, f"register {addr}"
+
+
 def test_fc16_invalid_value_changes_nothing(client: ModbusTcpClient) -> None:
     """An FC16 with one out-of-range value is rejected as a whole."""
     wr = client.write_registers(

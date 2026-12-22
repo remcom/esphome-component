@@ -41,7 +41,9 @@ configuration is not compatible with the original components.
 - **Fixes.** `temperature_unit: F` was ignored; the battery bars were only drawn with a battery level
   entity configured and a battery change did not redraw the display; `dump_config` reported the wrong
   font.
-- **Battery read without blocking.** The divider settle time is a timeout instead of a `delay()`.
+- **Battery read without blocking.** The divider settle time is a timeout instead of a `delay()`; drawing
+  waits for it (10 ms), so the first drawing of a wake has the battery level.
+- **Below -9.9 degrees** the temperature is shown in whole degrees (`-12`): the sign takes a digit.
 - **Siekoo font removed.** Its license (CC-BY-NC-ND-4.0) does not allow modified copies; `seg7alpha` is
   the default.
 - **ESPHome 2026.12 conventions** (naming, `constexpr`, `sensor_schema` presets, deep sleep wake cause
@@ -155,7 +157,7 @@ shelly_ht_gen3:
 | `update_interval` | `1s` | How often the readings are checked; the panel only refreshes when something shown changes |
 | `full_update_every` | `10` | Full (ghost-clearing) refresh every N refreshes, counted across deep sleep; 0 = never |
 | `ghost_clear_interval` | `30min` | Full refresh after this time awake (always-on only: the uptime restarts every wake); 0 = never |
-| `wifi_update_every` | `5` | Deep sleep: connect Wi-Fi only every Nth wake (and on every button wake); other wakes redraw with the last reading. 0 = every wake |
+| `wifi_update_every` | `5` | Deep sleep: connect Wi-Fi only every Nth wake (and on every button wake); on other wakes the component keeps Wi-Fi from starting and redraws with the last reading. 0 = every wake |
 | `icons` | — | Binary sensors that drive the icons: `frost`, `heating`, `ventilator`, `bluetooth`, `globe`, `calendar`, `arrow`. Without one, frost is on below 3 °C, globe while Wi-Fi is connected, the others off |
 | `battery` | — | Battery measurement, see below |
 | `on_update` | — | Runs after the display content is built and before it is drawn; lambdas can change it |
@@ -268,6 +270,10 @@ SOFTWARE.
 ## Running tests
 
 ```bash
-pytest tests/shelly_ht_gen3 -v                                         # schema tests
+pytest tests/shelly_ht_gen3/test_schema.py -v                          # schema tests
 esphome compile tests/components/shelly_ht_gen3/test.esp32-idf.yaml   # compile test
+
+# Display content, decoded from a fake I2C bus; starts the program itself
+esphome compile tests/components/shelly_ht_gen3/test-fake-bus.host.yaml
+pytest tests/shelly_ht_gen3/test_host_build.py --host-builds -v
 ```

@@ -1,0 +1,44 @@
+# Target of tests/respeaker_lite/test_host_build.py, which plays the XMOS over the fake I2C bus and
+# drives the button over the native API.
+substitutions:
+  device_name: respeaker-lite-fake-bus-host
+
+packages:
+  base: !include ../common/host.yaml
+  firmware: !include firmware.yaml
+
+external_components:
+  - source:
+      type: local
+      path: ../../fake_components
+
+i2c: []
+
+fake_i2c:
+  id: i2c_bus
+  path: /tmp/respeaker-lite-i2c
+
+api:
+  port: 6064
+
+respeaker_lite:
+  i2c_id: i2c_bus
+  firmware:
+    on_error:
+      # Flashing again from on_error must be refused after a failed update
+      - if:
+          condition:
+            lambda: return id(respeaker).is_failed();
+          then:
+            - respeaker_lite.flash: respeaker
+
+text_sensor:
+  - platform: respeaker_lite
+    firmware_version:
+      name: XMOS firmware version
+
+button:
+  - platform: template
+    name: Flash
+    on_press:
+      - respeaker_lite.flash: respeaker

@@ -1,5 +1,8 @@
+# Also the target of tests/sunspec/test_host_build.py, which plays the inverter on a pseudo-terminal
+# linked at /tmp/sunspec-inverter-bus.
 substitutions:
   device_name: sunspec-modbus-host
+  modbus_port: "5026"
 
 packages:
   base: !include ../common/host.yaml
@@ -7,5 +10,5 @@ packages:
   modbus: !include modbus.yaml
 
 uart:
-  port: /dev/null
+  port: /tmp/sunspec-inverter-bus
   baud_rate: 9600

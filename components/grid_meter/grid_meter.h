@@ -87,13 +87,13 @@ class GridMeterComponent : public Component {
   uint16_t serial_regs_[SERIAL_REG_COUNT]{};  // 0x5000-0x5006, 2 ASCII chars per register
   uint16_t phase_config_{3};                  // 0x1002: 0 = 3P.n, 3 = 1P (set in setup())
 
-  // Stale-data watchdog: refuse Modbus service until the first valid power reading and
-  // whenever the power feed stops updating, so the Cerbo marks the meter offline instead
-  // of acting on placeholder or frozen values. Only power publishes feed it (on_power_state_()):
-  // other sensors updating must not hide a frozen power feed.
+  // Stale-data watchdog: refuse Modbus service until every configured phase has a valid power
+  // reading and whenever the power feed of a phase stops updating, so the Cerbo marks the meter
+  // offline instead of acting on placeholder, frozen or partial values. Only power publishes feed it
+  // (on_power_state_()): other sensors updating must not hide a frozen power feed.
   uint32_t data_timeout_ms_{30000};  // 0 disables the watchdog
-  uint32_t last_valid_power_ms_{0};
-  bool has_valid_power_{false};
+  uint32_t last_valid_power_ms_[NUM_PHASES]{};
+  bool has_valid_power_[NUM_PHASES]{};
   bool stale_{false};
 
   // Registers are rebuilt only when a sensor pushes a new state

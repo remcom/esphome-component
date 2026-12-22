@@ -201,6 +201,12 @@ class ThermiaItecEco : public Component, public uart::UARTDevice {
   uint32_t last_rx_ms_{0};
   // When bytes last arrived, for the frame gap before a reply.
   uint32_t last_rx_us_{0};
+#ifdef USE_THERMIA_ITEC_ECO_ROOM_SENSOR
+  // When the UART was last checked, and that time for the last bytes received: they arrived after
+  // it, so it bounds the age of a poll when the loop was held up.
+  uint32_t last_check_ms_{0};
+  uint32_t oldest_rx_ms_{0};
+#endif
 
   // The display's last request, so its reply (which carries no address) can be decoded.
   struct Request {

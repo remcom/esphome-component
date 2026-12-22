@@ -232,6 +232,8 @@ class ShellyHTGen3 : public PollingComponent,
   uint32_t battery_update_interval_{15000};
   uint32_t battery_last_read_ms_{0};
   bool battery_read_once_{false};
+  /// Battery read in progress; drawing waits for it, so the first draw of a wake shows the battery
+  bool battery_pending_{false};
 #endif
   sensor::Sensor *battery_voltage_sensor_{nullptr};
   sensor::Sensor *battery_level_sensor_{nullptr};

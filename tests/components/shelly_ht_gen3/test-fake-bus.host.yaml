@@ -1,0 +1,66 @@
+# Target of tests/shelly_ht_gen3/test_host_build.py, which decodes what is written to the panel over
+# the fake I2C bus.
+substitutions:
+  device_name: shelly-ht-gen3-fake-bus-host
+
+packages:
+  base: !include ../common/host.yaml
+
+external_components:
+  - source:
+      type: local
+      path: ../../fake_components
+
+i2c: []
+
+fake_i2c:
+  id: i2c_bus
+  path: /tmp/shelly-ht-gen3-i2c
+
+fake_adc:
+  id: battery_adc
+  voltage: 2.4V
+
+output:
+  - platform: template
+    id: battery_power_enable
+    type: binary
+    write_action:
+      - logger.log: Battery divider switched
+
+binary_sensor:
+  - platform: template
+    id: battery_presence
+    lambda: return true;
+
+sensor:
+  - platform: template
+    id: temperature
+    update_interval: never
+  - platform: template
+    id: humidity
+    update_interval: never
+
+# In setup, so the first draw of the component already has a reading and only the battery is missing
+esphome:
+  on_boot:
+    - priority: 700
+      then:
+        - lambda: |-
+            id(battery_presence).publish_state(true);
+            id(temperature).publish_state(-12.3);
+            id(humidity).publish_state(81);
+
+shelly_ht_gen3:
+  id: ht
+  i2c_id: i2c_bus
+  reset_pin: 1
+  busy_pin:
+    number: 2
+    inverted: true  # host pins read low: never busy
+  temperature_sensor: temperature
+  humidity_sensor: humidity
+  battery:
+    adc_sensor: battery_adc
+    presence_sensor: battery_presence
+    power_enable: battery_power_enable

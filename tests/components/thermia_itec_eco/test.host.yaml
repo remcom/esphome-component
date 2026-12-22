@@ -30,3 +30,11 @@ switch:
   - id: !extend heat_pump_switches
     room_sensor:
       restore_mode: ALWAYS_OFF
+
+# Holds the main loop up, so a room sensor poll is read long after it arrived.
+button:
+  - platform: template
+    name: Stall
+    on_press:
+      - logger.log: Stalling
+      - lambda: delay(400);

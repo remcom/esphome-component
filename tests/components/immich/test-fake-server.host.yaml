@@ -1,0 +1,52 @@
+# Target of tests/immich/test_host_build.py, which plays the Immich server on port 5024 and drives the
+# buttons over the native API. `display: []` satisfies `image:` without a display.
+# The analyzer sees a leak in ArduinoJson's own allocator:
+# clang-tidy-checks: -clang-analyzer-cplusplus.NewDeleteLeaks
+substitutions:
+  device_name: immich-fake-server-host
+
+packages:
+  base: !include ../common/host.yaml
+
+display: []
+
+api:
+  port: 6065
+
+http_request:
+  verify_ssl: false
+
+image:
+  - platform: online_image
+    id: slideshow_image
+    url: http://127.0.0.1:5024/
+    format: BMP
+    type: RGB565
+
+immich:
+  id: my_immich
+  url: http://127.0.0.1:5024
+  api_key: TestApiKey123
+  album_id: 9c5e2bd7-3b0f-4bb1-90b4-4a2e0e6a7b3d
+  image_id: slideshow_image
+  update_interval: 3s
+
+button:
+  - platform: template
+    name: Start
+    on_press:
+      - immich.start: my_immich
+  - platform: template
+    name: Stop
+    on_press:
+      - immich.stop: my_immich
+  - platform: template
+    name: Start and stop
+    on_press:
+      - immich.start: my_immich
+      - immich.stop: my_immich
+  - platform: template
+    name: Next image
+    on_press:
+      - immich.next_image: my_immich
+      - immich.stop: my_immich

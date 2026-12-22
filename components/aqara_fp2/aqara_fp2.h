@@ -44,7 +44,7 @@ using GridMap = std::array<uint8_t, GRID_SIZE>;
 
 // Largest attribute payload we send: zone map = attr id (2) + type (1) + length (2) + zone id (1) + grid.
 static constexpr uint8_t MAX_CMD_DATA = 6 + GRID_SIZE;
-// Holds ACKs, answers to radar queries and runtime writes. The configuration is not queued: it is
+// Holds runtime writes. ACKs and answers to radar queries are sent at once, and the configuration is
 // generated one command at a time while the radar acknowledges each write.
 static constexpr uint8_t CMD_QUEUE_SIZE = 8;
 // Largest report payload we process (target list of MAX_TARGETS + framing). Longer frames are
@@ -242,10 +242,13 @@ class FP2Component : public Component, public uart::UARTDevice {
   };
 
   // Outgoing commands.
-  bool enqueue_(OpCode type, AttrId attr_id, DataType data_type, const uint8_t *value, uint8_t value_len,
-                bool front = false);
+  bool enqueue_write_(AttrId attr_id, DataType data_type, const uint8_t *value, uint8_t value_len);
   void process_commands_(uint32_t now);
-  void send_command_(const FP2Command &cmd, uint32_t now);
+  /// Sends the write in `inflight_`; it stays in flight until the radar acknowledges it.
+  void send_inflight_(uint32_t now);
+  /// Sends an ACK or an answer, which the radar does not acknowledge. Also while a write is in flight.
+  void send_reply_(OpCode type, AttrId attr_id, DataType data_type, const uint8_t *value, uint8_t value_len);
+  void send_frame_(const FP2Command &cmd);
   void command_failed_();
   void revert_location_reporting_();
 
@@ -310,8 +313,7 @@ class FP2Component : public Component, public uart::UARTDevice {
   uint32_t setup_ms_{0};
   uint32_t last_rx_ms_{0};
 
-  // Outgoing ring buffer plus the write currently awaiting an ACK, held separately so the queue
-  // head is always "next to send" and front inserts stay safe.
+  // Ring buffer of runtime writes, plus the write currently awaiting an ACK.
   std::array<FP2Command, CMD_QUEUE_SIZE> queue_{};
   uint8_t queue_head_{0};
   uint8_t queue_count_{0};
