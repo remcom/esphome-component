@@ -195,7 +195,7 @@ runs), `high_power` (setting, from the settings page).
 
 **Text sensor** (`text_sensor` platform): `operating_mode` — what the display asks the outdoor
 unit for: `Heating`, `Hot water`, `Cooling` (or `Unknown`). It keeps the last mode while the
-compressor is idle.
+compressor is idle and becomes `Unknown` after `bus_timeout`.
 
 **Controls** (need `room_sensor`):
 
@@ -249,7 +249,8 @@ the outdoor curve alone (how long it waits has not been measured).
   protected by a challenge–response that has not been reproduced.
 - The settings page is only seen when the display sends it (see Entities).
 - The emulated room sensor reply is sent from the main loop; the display waits about 145 ms for
-  it, so a loop blocked for longer than that drops one reply (the next poll follows 4 s later).
+  it, so a poll that may have been waiting for more than 100 ms because the loop was blocked gets no
+  reply (the next poll follows 4 s later).
 - `operating_mode` shows the mode request, not whether the compressor runs; use `compressor`.
 
 ## Running tests

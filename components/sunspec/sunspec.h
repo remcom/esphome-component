@@ -155,12 +155,13 @@ class SunspecComponent : public Component {
 #ifdef USE_SUNSPEC_MODBUS_CONTROLLER
   modbus_controller::ModbusController *controller_{nullptr};
   uint16_t power_limit_register_{0};
-  // Writes the limit on the controller's bus; a failed write is reported back so the next command re-sends it
+  // Writes the limit on the controller's bus; a failed write is reported back and retried
   class LimitWriter : public modbus::ModbusClientDevice {
    public:
     explicit LimitWriter(SunspecComponent *parent) : component_(parent) {}
 
    protected:
+    void on_response(std::span<const uint8_t> request_pdu, std::span<const uint8_t> response_pdu) override;
     void on_error(std::span<const uint8_t> request_pdu, modbus::ExceptionCode exception_code) override;
     bool on_no_response(std::span<const uint8_t> request_pdu) override;
     void on_not_sent(std::span<const uint8_t> request_pdu) override;
@@ -168,6 +169,7 @@ class SunspecComponent : public Component {
   };
   LimitWriter limit_writer_{this};
   void on_limit_write_failed_(const char *reason);
+  uint32_t limit_retry_delay_ms_{0};  // doubles with every failed write; 0 = last write not failed
 #endif
 #ifdef USE_SUNSPEC_POWER_LIMIT_NUMBER
   number::Number *power_limit_number_{nullptr};
@@ -206,6 +208,7 @@ class SunspecComponent : public Component {
   void send_exception_(Client &c, uint16_t txid, uint8_t uid, uint8_t fc, uint8_t code);
   void on_limit_command_();
   void apply_power_limit_();
+  void forward_power_limit_();
   void close_client_(Client &c);
   uint8_t client_index_(const Client &c) const { return static_cast<uint8_t>(&c - this->clients_.get()); }
   // Sensor state, or NaN when unset / never updated / stale

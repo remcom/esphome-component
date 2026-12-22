@@ -38,12 +38,14 @@ class Immich : public PollingComponent, public Parented<http_request::HttpReques
   /// Stop the slideshow. The last image stays on the linked online_image.
   void stop();
   /// Show the next image once, without changing the running state.
-  void next_image() { this->show_next_(); }
+  void next_image() { this->show_next_(false); }
 
   bool is_running() const { return this->running_; }
 
  protected:
-  void show_next_();
+  /// Show the next image one update interval from now, and so on until stop().
+  void schedule_next_();
+  void show_next_(bool slideshow);
   /// End the search request; on success pick an asset from the response and load it.
   void finish_request_(bool ok);
   void show_asset_();
@@ -66,6 +68,8 @@ class Immich : public PollingComponent, public Parented<http_request::HttpReques
   uint32_t last_data_ms_{0};
   JsonDocument filter_;
   bool running_{false};
+  // The search in flight was started by the slideshow, so stop() cancels it
+  bool slideshow_search_{false};
   // Response headers received; the body is being read
   bool reading_{false};
 };

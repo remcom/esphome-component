@@ -183,14 +183,27 @@ the `mic_mute` binary sensor.
   setup priority is just below lights, so the LED can show the update.
 - An XMOS that does not answer, firmware older than `auto_update_min_version`, or a failed update marks
   the component failed (the rest of the setup continues). The example LED then pulses red.
+- An update started with `respeaker_lite.flash` that the XMOS refuses before anything is written only
+  runs `on_error`: the XMOS still has its firmware, so the component keeps working.
 
 ## Limitations
 
 - The I2C protocol (DFU, mute, version) is the upstream one, but the code is restructured and has so far
-  only been compile-tested, not run on a device.
+  only been compile-tested and run against a simulated XMOS, not on a device.
 - The mic mute state is polled over I2C (20 requests per second) while a `mic_mute` sensor is configured.
 - A failed update leaves the XMOS without audio until it is flashed again (reboot to retry, or flash it
   over USB).
 - ESPHome 2026.12 stores small ESP32 preferences (switch states, numbers such as the wake word
   sensitivity and the announce volume in the example) as single NVS entries. Going back to an older ESPHome
   after running 2026.12 resets them to their defaults ([esphome#22127](https://github.com/esphome/esphome/pull/22127)).
+
+## Running tests
+
+```bash
+pytest tests/respeaker_lite/test_schema.py -v                       # schema tests, no hardware
+esphome compile tests/components/respeaker_lite/test.esp32-idf.yaml
+
+# Firmware updates against a simulated XMOS (fake I2C bus); starts the program itself
+esphome compile tests/components/respeaker_lite/test-fake-bus.host.yaml
+pytest tests/respeaker_lite/test_host_build.py --host-builds -v
+```

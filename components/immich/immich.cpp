@@ -13,6 +13,7 @@ ESPHOME_LOG_TAG(TAG, "immich");
 // One asset object from the search API, without people and EXIF data, is well
 // under this size; the response is only read to extract the asset id.
 static constexpr size_t MAX_RESPONSE_SIZE = 4096;
+static constexpr const char *SLIDE_TIMER = "slide";
 static constexpr size_t ASSET_ID_LENGTH = 36;  // UUID
 static constexpr const char *ASSET_PATH = "/api/assets/";
 static constexpr const char *THUMBNAIL_QUERY = "/thumbnail?size=preview";
@@ -42,32 +43,48 @@ void Immich::setup() {
   this->disable_loop();
 }
 
-void Immich::update() { this->show_next_(); }
+void Immich::update() { this->show_next_(false); }
 
 void Immich::start() {
   if (this->running_)
     return;
   this->running_ = true;
-  this->start_poller();
-  this->show_next_();
+  // Not start_poller(): its first tick comes at a random moment within 5 s, cutting the first image short
+  this->schedule_next_();
+  this->show_next_(true);
+}
+
+void Immich::schedule_next_() {
+  this->set_timeout(SLIDE_TIMER, this->get_update_interval(), [this]() {
+    this->schedule_next_();
+    this->show_next_(true);
+  });
 }
 
 void Immich::stop() {
   if (!this->running_)
     return;
   this->running_ = false;
-  this->stop_poller();
+  this->cancel_timeout(SLIDE_TIMER);
+  // Keep the image on screen: drop a search the slideshow still has in flight
+  if (this->container_ != nullptr && this->slideshow_search_) {
+    this->container_->end();
+    this->container_ = nullptr;
+    this->disable_loop();
+  }
 }
 
 // The search request runs from loop() without blocking it on ESP-IDF 5.5.3 or later (ESP32 Arduino too:
 // it uses the IDF client), apart from the name lookup, TCP connect and TLS handshake to the server. On
 // older ESP-IDF http_request blocks until the server answers, at most `timeout`. The image itself is
 // downloaded by online_image.
-void Immich::show_next_() {
+void Immich::show_next_(bool slideshow) {
   if (this->is_failed())
     return;
   if (this->container_ != nullptr) {
     ESP_LOGD(TAG, "Previous search still running, skipping");
+    // An image asked for with next_image() is shown even when the slideshow stops meanwhile
+    this->slideshow_search_ = this->slideshow_search_ && slideshow;
     return;
   }
   if (this->image_->is_decoding()) {
@@ -84,6 +101,7 @@ void Immich::show_next_() {
     return;
   }
   this->reading_ = false;
+  this->slideshow_search_ = slideshow;
   this->enable_loop();
 }
 

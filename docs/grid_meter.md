@@ -12,7 +12,7 @@ An ESPHome external component that emulates a Carlo Gavazzi EM24 Ethernet energy
 
 The component runs a Modbus TCP server directly on the ESP. Whenever the ESPHome DSMR P1 component pushes new sensor values, they are written into a register array matching the EM24 register map. The Victron Cerbo GX polls this server over TCP and treats the ESP as an AC grid energy meter (single-phase or three-phase) — no RS485 adapter, no USB dongle, no extra devices.
 
-The Modbus service only starts once the first valid power reading has arrived, so the Cerbo never sees placeholder zeros after a reboot. If the power sensors then stop delivering valid readings (e.g. the P1 cable is unplugged), the component suspends the Modbus server after `data_timeout` (default 30 s) so the Cerbo marks the meter offline instead of acting on frozen values. Service resumes automatically when data returns. While suspended, the component shows a warning status in ESPHome.
+The Modbus service only starts once every configured phase has a valid power reading, so the Cerbo never sees placeholder zeros after a reboot. If the power sensors of a phase then stop delivering valid readings (e.g. the P1 cable is unplugged), the component suspends the Modbus server after `data_timeout` (default 30 s) so the Cerbo marks the meter offline instead of acting on frozen values. Service resumes automatically when data returns. While suspended, the component shows a warning status in ESPHome.
 
 ### Why EM24, not ET112?
 
@@ -122,7 +122,7 @@ All eight sensor keys are required. The sensor IDs must match `id:` fields on se
 |-----|---------|-------------|
 | `port` | `502` | Modbus TCP listening port. The Cerbo GX expects 502, so only change this for testing. |
 | `serial_number` | *(zeros)* | Up to 14 ASCII characters, reported in the EM24 serial registers. Set a unique value per device — VRM uses it to identify the meter (recommended when running more than one). |
-| `data_timeout` | `30s` | Suspend the Modbus server when no valid power reading arrives for this long, so the Cerbo marks the meter offline instead of trusting stale data. Only publishes of the power sensors (`power_import`/`power_export`, per phase) count: voltage, current or energy updates do not keep the server up when power is frozen. The power sensors must therefore publish at least once per `data_timeout` (DSMR does every telegram; mind `delta`/`throttle` filters). `0s` disables the watchdog; the server then also serves zeros until the first reading arrives. |
+| `data_timeout` | `30s` | Suspend the Modbus server when one of the configured phases gets no valid power reading for this long, so the Cerbo marks the meter offline instead of trusting stale data. Only publishes of the power sensors (`power_import`/`power_export`, per phase) count: voltage, current or energy updates do not keep the server up when power is frozen. The power sensors must therefore publish at least once per `data_timeout` (DSMR does every telegram; mind `delta`/`throttle` filters). `0s` disables the watchdog; the server then also serves zeros until the first reading arrives. |
 | `allowed_ips` | *(any)* | IPv4 addresses or networks (`192.168.1.10`, `192.168.1.0/24`) that may connect; others are closed at once (logged at most every 5 s). Modbus TCP has no authentication, so set this to the Cerbo's address when the ESP is on a shared network. |
 
 ### Three-phase mode
@@ -180,6 +180,10 @@ pytest tests/grid_meter/test_grid_meter.py --device-ip=<DEVICE_IP> -v
 esphome compile tests/components/grid_meter/test.host.yaml
 tests/components/grid_meter/.esphome/build/grid-meter-host/.pioenvs/grid-meter-host/program &
 pytest tests/grid_meter/test_grid_meter.py --device-ip=127.0.0.1 --device-port=5020 -v
+
+# Stale-data watchdog; starts the program itself
+esphome compile tests/components/grid_meter/test-stale.host.yaml
+pytest tests/grid_meter/test_host_build.py --host-builds -v
 ```
 
 The stale-data watchdog test starts its own host build (port 5022, power stops after 5 s while the other sensors keep updating) and is skipped when it is not built:

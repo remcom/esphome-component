@@ -68,7 +68,7 @@ static void fill_command(FP2Command &cmd, OpCode type, AttrId attr_id, DataType 
   cmd.data[1] = static_cast<uint8_t>(id & 0xFF);
   cmd.data[2] = static_cast<uint8_t>(data_type);
   const uint8_t len = std::min<uint8_t>(value_len, MAX_CMD_DATA - 3);
-  if (len > 0) {
+  if (value != nullptr) {
     std::memcpy(cmd.data + 3, value, len);
   }
   cmd.data_len = 3 + len;
@@ -293,23 +293,16 @@ bool FP2Component::build_config_command_(uint8_t step, FP2Command &cmd) const {
 
 // --- Outgoing commands ---------------------------------------------------------------------
 
-bool FP2Component::enqueue_(OpCode type, AttrId attr_id, DataType data_type, const uint8_t *value, uint8_t value_len,
-                            bool front) {
+bool FP2Component::enqueue_write_(AttrId attr_id, DataType data_type, const uint8_t *value, uint8_t value_len) {
   if (this->queue_count_ >= CMD_QUEUE_SIZE) {
     ESP_LOGW(TAG, "Command queue full, dropping 0x%04X", static_cast<uint16_t>(attr_id));
     this->status_set_warning(LOG_STR("Command queue full"));
     return false;
   }
 
-  uint8_t index;
-  if (front) {
-    this->queue_head_ = (this->queue_head_ + CMD_QUEUE_SIZE - 1) % CMD_QUEUE_SIZE;
-    index = this->queue_head_;
-  } else {
-    index = (this->queue_head_ + this->queue_count_) % CMD_QUEUE_SIZE;
-  }
+  const uint8_t index = (this->queue_head_ + this->queue_count_) % CMD_QUEUE_SIZE;
   this->queue_count_++;
-  fill_command(this->queue_[index], type, attr_id, data_type, value, value_len);
+  fill_command(this->queue_[index], OpCode::OP_CODE_WRITE, attr_id, data_type, value, value_len);
   return true;
 }
 
@@ -324,21 +317,19 @@ void FP2Component::process_commands_(uint32_t now) {
       return;
     }
     ESP_LOGD(TAG, "No ACK for 0x%04X, resending", static_cast<uint16_t>(this->inflight_.attr_id));
-    this->send_command_(this->inflight_, now);
+    this->send_inflight_(now);
     return;
   }
 
-  // Queued commands go first; ACKs and answers are not acknowledged, so keep sending until a write.
-  while (this->queue_count_ > 0) {
+  // Runtime writes go before the next configuration step.
+  if (this->queue_count_ > 0) {
     this->inflight_ = this->queue_[this->queue_head_];
     this->queue_head_ = (this->queue_head_ + 1) % CMD_QUEUE_SIZE;
     this->queue_count_--;
     this->inflight_is_config_ = false;
     this->inflight_sends_ = 0;
-    this->send_command_(this->inflight_, now);
-    if (this->inflight_active_) {
-      return;
-    }
+    this->send_inflight_(now);
+    return;
   }
 
   if (this->config_state_ != ConfigState::CONFIG_STATE_SENDING) {
@@ -349,7 +340,7 @@ void FP2Component::process_commands_(uint32_t now) {
     if (this->build_config_command_(this->config_step_++, this->inflight_)) {
       this->inflight_is_config_ = true;
       this->inflight_sends_ = 0;
-      this->send_command_(this->inflight_, now);
+      this->send_inflight_(now);
       return;
     }
   }
@@ -359,7 +350,21 @@ void FP2Component::process_commands_(uint32_t now) {
   this->status_clear_warning();
 }
 
-void FP2Component::send_command_(const FP2Command &cmd, uint32_t now) {
+void FP2Component::send_inflight_(uint32_t now) {
+  this->send_frame_(this->inflight_);
+  this->last_command_sent_ms_ = now;
+  this->inflight_sends_++;
+  this->inflight_active_ = true;
+}
+
+void FP2Component::send_reply_(OpCode type, AttrId attr_id, DataType data_type, const uint8_t *value,
+                               uint8_t value_len) {
+  FP2Command cmd;
+  fill_command(cmd, type, attr_id, data_type, value, value_len);
+  this->send_frame_(cmd);
+}
+
+void FP2Component::send_frame_(const FP2Command &cmd) {
   uint8_t frame[FRAME_HEADER_LEN + 1 + MAX_CMD_DATA + 2];
   uint8_t pos = 0;
   frame[pos++] = FRAME_SYNC;
@@ -379,10 +384,6 @@ void FP2Component::send_command_(const FP2Command &cmd, uint32_t now) {
   frame[pos++] = static_cast<uint8_t>(crc >> 8);
 
   this->write_array(frame, pos);
-  this->last_command_sent_ms_ = now;
-  this->inflight_sends_++;
-  // Only attribute writes are acknowledged; everything else is fire-and-forget.
-  this->inflight_active_ = cmd.type == OpCode::OP_CODE_WRITE;
 }
 
 void FP2Component::command_failed_() {
@@ -554,7 +555,7 @@ void FP2Component::handle_incoming_byte_(uint8_t byte) {
         ESP_LOGD(TAG, "Ignoring 0x%04X: %u bytes is more than %u", static_cast<uint16_t>(attr_id), this->rx_len_,
                  MAX_RX_PAYLOAD);
         if (op == OpCode::OP_CODE_REPORT) {
-          this->enqueue_(OpCode::OP_CODE_ACK, attr_id, DataType::DATA_TYPE_VOID, nullptr, 0, /*front=*/true);
+          this->send_reply_(OpCode::OP_CODE_ACK, attr_id, DataType::DATA_TYPE_VOID, nullptr, 0);
         }
         return;
       }
@@ -595,7 +596,7 @@ void FP2Component::handle_report_(AttrId attr_id) {
   const uint8_t *payload = this->rx_payload_;
   const uint16_t len = this->rx_len_;
 
-  // Every report except the heartbeat must be acknowledged; ACKs jump the queue.
+  // Every report except the heartbeat must be acknowledged.
   if (attr_id == AttrId::ATTR_ID_RADAR_SW_VERSION) {
     // A heartbeat from before the boot reset is ignored: the reset would cut the configuration off.
     if (this->config_state_ == ConfigState::CONFIG_STATE_WAIT_HEARTBEAT && !this->reset_pending_) {
@@ -612,7 +613,7 @@ void FP2Component::handle_report_(AttrId attr_id) {
 #endif
     return;
   }
-  this->enqueue_(OpCode::OP_CODE_ACK, attr_id, DataType::DATA_TYPE_VOID, nullptr, 0, /*front=*/true);
+  this->send_reply_(OpCode::OP_CODE_ACK, attr_id, DataType::DATA_TYPE_VOID, nullptr, 0);
 
   // Raw report (type tag and value), except the frequent location reports: the value formats were
   // reverse-engineered and are not all confirmed on hardware.
@@ -759,8 +760,7 @@ void FP2Component::handle_radar_query_(AttrId attr_id) {
       }
 #endif
       ESP_LOGD(TAG, "Radar asked for the orientation, answering %u", orientation);
-      // Answers go before any pending configuration writes.
-      this->enqueue_(OpCode::OP_CODE_READ, attr_id, DataType::DATA_TYPE_UINT8, &orientation, 1, /*front=*/true);
+      this->send_reply_(OpCode::OP_CODE_READ, attr_id, DataType::DATA_TYPE_UINT8, &orientation, 1);
       return;
     }
     case AttrId::ATTR_ID_ANGLE_SENSOR_DATA: {
@@ -772,7 +772,7 @@ void FP2Component::handle_radar_query_(AttrId attr_id) {
 #endif
       ESP_LOGD(TAG, "Radar asked for the tilt angle, answering %u", angle);
       const uint8_t value[2] = {0, angle};
-      this->enqueue_(OpCode::OP_CODE_READ, attr_id, DataType::DATA_TYPE_UINT16, value, sizeof(value), /*front=*/true);
+      this->send_reply_(OpCode::OP_CODE_READ, attr_id, DataType::DATA_TYPE_UINT16, value, sizeof(value));
       return;
     }
     default:
@@ -786,8 +786,7 @@ void FP2Component::set_location_reporting_enabled(bool enabled) {
   // While waiting for a heartbeat the state is sent with the configuration.
   if (this->config_state_ != ConfigState::CONFIG_STATE_WAIT_HEARTBEAT) {
     const uint8_t value = enabled ? 1 : 0;
-    if (!this->enqueue_(OpCode::OP_CODE_WRITE, AttrId::ATTR_ID_LOCATION_REPORT_ENABLE, DataType::DATA_TYPE_UINT8,
-                        &value, 1)) {
+    if (!this->enqueue_write_(AttrId::ATTR_ID_LOCATION_REPORT_ENABLE, DataType::DATA_TYPE_UINT8, &value, 1)) {
       this->revert_location_reporting_();
       return;
     }

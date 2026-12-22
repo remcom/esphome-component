@@ -380,6 +380,18 @@ def test_hot_water_top_up(emulating: FakeBus) -> None:
     emulating.wait_log(r"'Hot water top-up' >> ON")
 
 
+def test_late_reply_dropped(emulating: FakeBus) -> None:
+    """A poll read after the display stopped waiting gets no reply; the next one does."""
+    stall = threading.Thread(target=api, args=("button", "Stall"))
+    stall.start()
+    emulating.wait_log(r"Stalling")
+    os.write(emulating.master, room_sensor_poll())
+    assert emulating.receive(0.8) == b""
+    stall.join()
+    emulating.wait_log(r"not answering the room sensor poll")
+    assert parse_reply(emulating.poll_room_sensor())[0] == 21.5
+
+
 def test_other_room_sensor_blocks_emulation(bus: FakeBus) -> None:
     """A real room sensor answering the poll stops the emulation for good."""
     bus.send(room_sensor_poll(), read_reply(ROOM_SENSOR, 0x17, [198, 0, 0]))
@@ -411,11 +423,14 @@ def test_bus_timeout(bus: FakeBus) -> None:
         read_reply(0x02, 0x17, [33, 0, 0, 50, 45, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0]),
     )
     bus.wait_log(r"'Supply temperature' >> 33 ")
+    bus.send(fc16_request(0x1E, 0, [1, 345, 0, 0, 2, 0, 0, 1, 1]))
+    bus.wait_log(r"'Operating mode' >> 'Hot water'")
     start = len(bus.log)
     bus.wait_log(
         r"No valid frame from the heat pump", timeout=BUS_TIMEOUT_S + 2, start=start
     )
     bus.wait_log(r"'Supply temperature' >> nan", start=start)
+    bus.wait_log(r"'Operating mode' >> 'Unknown'", start=start)
     bus.wait_log(
         r"'Hot water valve' >> UNKNOWN|'Hot water valve' >> unknown", start=start
     )

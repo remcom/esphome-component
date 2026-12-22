@@ -1,0 +1,44 @@
+# Target of tests/grid_meter/test_host_build.py: the L2 power sensors stop publishing 4 s after boot
+# and start again at 10 s, while every other sensor goes on.
+substitutions:
+  device_name: grid-meter-stale-host
+  modbus_port: "5025"
+
+packages:
+  base: !include ../common/host.yaml
+  grid_meter: !include common.yaml
+
+sensor:
+  - platform: template
+    id: voltage_l2
+    lambda: return 231.0;
+    update_interval: 250ms
+  - platform: template
+    id: current_l2
+    lambda: return 1.0;
+    update_interval: 250ms
+  - platform: template
+    id: power_delivered_l2
+    update_interval: never
+  - platform: template
+    id: power_returned_l2
+    update_interval: never
+
+interval:
+  - interval: 250ms
+    then:
+      - lambda: |-
+          // millis() of a host build does not start at 0
+          static const uint32_t START = millis();
+          const uint32_t elapsed = millis() - START;
+          if (elapsed < 4000 || elapsed > 10000) {
+            id(power_delivered_l2).publish_state(100);
+            id(power_returned_l2).publish_state(0);
+          }
+
+grid_meter:
+  data_timeout: 2s
+  voltage_l2: voltage_l2
+  current_l2: current_l2
+  power_import_l2: power_delivered_l2
+  power_export_l2: power_returned_l2

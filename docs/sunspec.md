@@ -150,11 +150,11 @@ number:
 
 ## Power Limiting
 
-Write `WMaxLimPct` (register 40155, scale factor -2, so `10000` = 100.00 %) and `WMaxLim_Ena` (register 40159, `1` = enabled). Writes are accepted in the Model 123 control window (40152–40172); scale factors are read-only. Out-of-range values are rejected with Modbus exception 0x03 and not stored: `WMaxLimPct` above `10000`, or an enable flag (`Conn`, `WMaxLim_Ena`, `OutPFSet_Ena`, `VArPct_Ena`) other than 0/1. An FC16 write with any invalid value changes nothing.
+Write `WMaxLimPct` (register 40155, scale factor -2, so `10000` = 100.00 %) and `WMaxLim_Ena` (register 40159, `1` = enabled). Writes are accepted in the Model 123 control window (40152–40172); scale factors are read-only. Out-of-range values are rejected with Modbus exception 0x03 and not stored: `WMaxLimPct` above `10000`, or a `WMaxLim_Ena` other than 0/1. So are commands the component cannot carry out: `Conn = 0` (disconnect), `OutPFSet_Ena = 1` (power factor) and `VArPct_Ena = 1` (reactive power). To stop the inverter, limit it to 0 %. An FC16 write with any invalid value changes nothing.
 
 **Revert timeout:** when `WMaxLimPct_RvrtTms` (register 40157, seconds) is set to a value other than `0` or `0xFFFF` while the limit is enabled, the limit is disabled again (`WMaxLim_Ena = 0`, full power) if no new limit command arrives within that time. Every write to `WMaxLimPct`, `WMaxLim_Ena` or `WMaxLimPct_RvrtTms` restarts the timer. This keeps the inverter from staying limited when the energy manager disappears.
 
-**Change detection:** energy managers re-send the same limit every few seconds. The write-back (number entity or register write) only runs when the limit actually changes; an unchanged limit is forwarded again at most once every 5 minutes, in case the inverter missed a write. With `modbus_controller` write-back, a write that fails or gets no response is retried on the next limit command. This keeps traffic down on the RS485 bus and avoids wearing out inverters that store the limit in EEPROM.
+**Change detection:** energy managers re-send the same limit every few seconds. The write-back (number entity or register write) only runs when the limit actually changes; an unchanged limit is forwarded again at most once every 5 minutes, in case the inverter missed a write. With `modbus_controller` write-back, a write that fails or gets no response is retried after 5 s, then at doubling intervals up to 5 minutes, until the inverter acknowledges it; this also covers the write that ends a limit after the revert timeout. A retry does not fire `on_power_limit` again. This keeps traffic down on the RS485 bus and avoids wearing out inverters that store the limit in EEPROM.
 
 **Via number entity (`power_limit_number_id`, recommended):**
 - When `WMaxLim_Ena = 1`: sets the number entity to the limit percentage (0–100)
@@ -200,4 +200,8 @@ pytest tests/sunspec/test_sunspec.py --device-ip=<DEVICE_IP> -v [--allow-writes]
 esphome compile tests/components/sunspec/test-number.host.yaml
 tests/components/sunspec/.esphome/build/sunspec-number-host/.pioenvs/sunspec-number-host/program &
 pytest tests/sunspec/test_sunspec.py --device-ip=127.0.0.1 --device-port=5021 --allow-writes -v
+
+# Modbus write-back with a fake inverter; starts the program itself
+esphome compile tests/components/sunspec/test-modbus.host.yaml
+pytest tests/sunspec/test_host_build.py --host-builds -v
 ```

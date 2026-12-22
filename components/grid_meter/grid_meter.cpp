@@ -123,21 +123,25 @@ void GridMeterComponent::setup() {
            three_phase ? "3-phase" : "single phase");
 }
 
-// A power publish of a phase whose import and export are both valid restarts the watchdog
+// A power publish of a phase whose import and export are both valid restarts that phase's watchdog
 void GridMeterComponent::on_power_state_(uint8_t phase) {
   this->registers_dirty_ = true;
   if (std::isnan(this->power_import_[phase]->get_state()) || std::isnan(this->power_export_[phase]->get_state()))
     return;
-  this->last_valid_power_ms_ = App.get_loop_component_start_time();
-  this->has_valid_power_ = true;
+  this->last_valid_power_ms_[phase] = App.get_loop_component_start_time();
+  this->has_valid_power_[phase] = true;
 }
 
 bool GridMeterComponent::is_data_stale_(uint32_t now) const {
   if (this->data_timeout_ms_ == 0)
     return false;
-  if (!this->has_valid_power_)
-    return true;
-  return now - this->last_valid_power_ms_ > this->data_timeout_ms_;
+  for (uint8_t ph = 0; ph < NUM_PHASES; ph++) {
+    if (this->power_import_[ph] == nullptr)
+      continue;
+    if (!this->has_valid_power_[ph] || now - this->last_valid_power_ms_[ph] > this->data_timeout_ms_)
+      return true;
+  }
+  return false;
 }
 
 void GridMeterComponent::loop() {

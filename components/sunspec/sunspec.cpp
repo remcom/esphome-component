@@ -16,6 +16,11 @@ ESPHOME_LOG_TAG(TAG, "sunspec");
 
 // Re-forward an unchanged power limit this often, so a write the inverter missed is retried
 static constexpr uint32_t LIMIT_REFRESH_MS = 300000;
+#ifdef USE_SUNSPEC_MODBUS_CONTROLLER
+// First retry of a failed limit write; the delay doubles up to LIMIT_REFRESH_MS (inverters are offline at night)
+static constexpr uint32_t LIMIT_RETRY_MS = 5000;
+static constexpr const char *LIMIT_RETRY_TIMER = "limit_retry";
+#endif
 
 // ---------- helpers ----------
 
@@ -55,16 +60,19 @@ static bool is_limit_register(uint16_t addr) {
   return addr == REG_WMAXLIMPCT || addr == REG_WMAXLIM_ENA || addr == REG_WMAXLIMPCT_RVRTTMS;
 }
 
-// Range check for writable Model 123 points; out-of-range values get exception 0x03
+// Range check for writable Model 123 points; out-of-range values get exception 0x03, and so do
+// commands this bridge cannot carry out (disconnect, power factor and reactive power control)
 static bool is_valid_control_value(uint16_t addr, uint16_t val) {
   switch (addr) {
     case REG_WMAXLIMPCT:
       return val <= WMAXLIMPCT_MAX;
-    case REG_CONN:
     case REG_WMAXLIM_ENA:
+      return val <= 1;
+    case REG_CONN:
+      return val == 1;
     case REG_OUTPFSET_ENA:
     case REG_VARPCT_ENA:
-      return val <= 1;
+      return val == 0;
     default:
       return true;
   }
@@ -74,7 +82,7 @@ float SunspecComponent::fresh_state_(uint8_t slot) {
   sensor::Sensor *s = this->sensors_[slot];
   if (s == nullptr || !s->has_state())
     return NAN;
-  if (this->stale_timeout_ms_ > 0 && millis() - this->sensor_last_update_[slot] > this->stale_timeout_ms_)
+  if (this->stale_timeout_ms_ > 0 && millis() - this->sensor_last_update_[slot] >= this->stale_timeout_ms_)
     return NAN;
   return s->get_state();
 }
@@ -154,7 +162,11 @@ void SunspecComponent::init_static_registers_() {
   this->set_reg_(40124, 4);                                                                   // DER type = PV
   this->set_reg_(40125, to_u16_sf(static_cast<float>(this->rated_power_), this->power_sf_));  // WRtg
   this->set_reg_(40126, sunssf(this->power_sf_));                                             // WRtg_SF
-  // 40127-40149: stay NI
+  // VARtg, ARtg, WHRtg, AhrRtg, MaxChaRte, MaxDisChaRte (uint16) stay NI; the int16 ratings and the
+  // scale factors in between have their own "not implemented" value
+  for (uint16_t addr : {40128, 40129, 40130, 40131, 40132, 40133, 40135, 40136, 40137, 40138, 40139, 40140, 40142,
+                        40144, 40146, 40148, 40149})
+    this->set_reg_(addr, NI_INT16);
 
   // --- Immediate Controls Block (Model 123) ---
   this->set_reg_(40150, 123);  // Model ID
@@ -746,7 +758,12 @@ void SunspecComponent::apply_power_limit_() {
   const bool enabled = this->get_power_limit_enabled();
   const float pct = this->get_power_limit_pct();
   this->power_limit_callback_.call(pct, enabled);
+  this->forward_power_limit_();
+}
 
+void SunspecComponent::forward_power_limit_() {
+  const bool enabled = this->get_power_limit_enabled();
+  const float pct = this->get_power_limit_pct();
   // Energy managers re-send the same limit every few seconds; forward only changes (plus a
   // periodic refresh) so the inverter bus isn't flooded and EEPROM-backed limits aren't worn
   const uint32_t limit = enabled ? this->get_reg_(REG_WMAXLIMPCT) : LIMIT_DISABLED;
@@ -777,6 +794,7 @@ void SunspecComponent::apply_power_limit_() {
 #endif
 #ifdef USE_SUNSPEC_MODBUS_CONTROLLER
   if (this->controller_ != nullptr) {
+    this->cancel_timeout(LIMIT_RETRY_TIMER);
     // Direct Modbus register write; 100 restores full power
     uint16_t write_val = enabled ? static_cast<uint16_t>(std::lround(pct)) : 100;
     if (!this->limit_writer_.write_single_register(this->power_limit_register_, write_val))
@@ -789,9 +807,19 @@ void SunspecComponent::apply_power_limit_() {
 
 #ifdef USE_SUNSPEC_MODBUS_CONTROLLER
 void SunspecComponent::on_limit_write_failed_(const char *reason) {
-  ESP_LOGW(TAG, "Power limit write to register %u %s; will retry on the next limit command",
-           this->power_limit_register_, reason);
+  this->limit_retry_delay_ms_ =
+      this->limit_retry_delay_ms_ == 0 ? LIMIT_RETRY_MS : std::min(this->limit_retry_delay_ms_ * 2, LIMIT_REFRESH_MS);
+  ESP_LOGW(TAG, "Power limit write to register %u %s; retrying in %" PRIu32 " s", this->power_limit_register_, reason,
+           this->limit_retry_delay_ms_ / 1000);
   this->applied_limit_ = LIMIT_UNKNOWN;
+  // Not left to the next limit command: after a revert timeout there may be none, and the inverter
+  // would stay limited
+  this->set_timeout(LIMIT_RETRY_TIMER, this->limit_retry_delay_ms_, [this]() { this->forward_power_limit_(); });
+}
+
+void SunspecComponent::LimitWriter::on_response(std::span<const uint8_t> request_pdu,
+                                                std::span<const uint8_t> response_pdu) {
+  this->component_->limit_retry_delay_ms_ = 0;
 }
 
 void SunspecComponent::LimitWriter::on_error(std::span<const uint8_t> request_pdu,
@@ -801,7 +829,7 @@ void SunspecComponent::LimitWriter::on_error(std::span<const uint8_t> request_pd
 
 bool SunspecComponent::LimitWriter::on_no_response(std::span<const uint8_t> request_pdu) {
   this->component_->on_limit_write_failed_("got no response");
-  return false;  // no immediate retry; the next limit command re-sends
+  return false;  // no immediate retry by the hub; on_limit_write_failed_() scheduled one
 }
 
 void SunspecComponent::LimitWriter::on_not_sent(std::span<const uint8_t> request_pdu) {

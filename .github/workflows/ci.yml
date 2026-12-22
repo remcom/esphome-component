@@ -14,9 +14,8 @@ concurrency:
 
 env:
   PYTHON_VERSION: "3.14"
-  # Oldest ESPHome release the components support (cv.require_esphome_version);
-  # the 2026.12.0 beta until 2026.12.0 is released: bump then
-  ESPHOME_MIN_VERSION: "2026.12.0b3"
+  # Oldest ESPHome release the components support (cv.require_esphome_version)
+  ESPHOME_MIN_VERSION: "2026.12.0"
 
 jobs:
   lint:
@@ -141,10 +140,15 @@ jobs:
           esphome compile tests/components/grid_meter/test.host.yaml
           esphome compile tests/components/grid_meter/test-watchdog.host.yaml
           esphome compile tests/components/grid_meter/test-preseeded.host.yaml
+          esphome compile tests/components/grid_meter/test-stale.host.yaml
           esphome compile tests/components/sunspec/test-number.host.yaml
+          esphome compile tests/components/sunspec/test-modbus.host.yaml
           esphome compile tests/components/aqara_fp2/test.host.yaml
           esphome compile tests/components/aqara_fp2/test-location-off.host.yaml
           esphome compile tests/components/thermia_itec_eco/test.host.yaml
+          esphome compile tests/components/respeaker_lite/test-fake-bus.host.yaml
+          esphome compile tests/components/shelly_ht_gen3/test-fake-bus.host.yaml
+          esphome compile tests/components/immich/test-fake-server.host.yaml
       - name: Start host binaries
         run: |
           tests/components/grid_meter/.esphome/build/grid-meter-host/.pioenvs/grid-meter-host/program > grid_meter.log 2>&1 &
@@ -164,6 +168,8 @@ jobs:
       - run: pytest tests/aqara_fp2/test_aqara_fp2.py --aqara-fp2-build-dir=tests/components/aqara_fp2/.esphome/build -v
       # Starts the binary itself, with a fake heat pump bus on a pseudo-terminal
       - run: pytest tests/thermia_itec_eco/test_thermia_itec_eco.py --thermia-itec-eco-build-dir=tests/components/thermia_itec_eco/.esphome/build -v
+      # Start the binaries themselves, with a fake inverter, I2C device or Immich server
+      - run: pytest tests/*/test_host_build.py --host-builds -v
       - name: Device logs
         if: always()
         run: cat grid_meter.log sunspec.log
