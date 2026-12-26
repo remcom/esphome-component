@@ -1,6 +1,7 @@
 """Schema validation tests — run without hardware, requires esphome installed."""
 
 from collections.abc import Callable
+import importlib
 from types import ModuleType
 
 import pytest
@@ -225,3 +226,50 @@ def test_sockets_registered(schema: Callable[[ConfigType], ConfigType]) -> None:
     schema({**MINIMAL, "port": 1502})  # default max_connections: 4
     assert CORE.data[socket.KEY_SOCKET_CONSUMERS_TCP] == {"sunspec": 7}
     assert CORE.data[socket.KEY_SOCKET_CONSUMERS_TCP_LISTEN] == {"sunspec": 2}
+
+
+def test_strings_schema(schema: Callable[[ConfigType], ConfigType]) -> None:
+    config = schema({**MINIMAL, "strings": [{"power": "east"}]})
+    assert config["strings"][0]["name"] == ""
+    with pytest.raises(cv.Invalid, match="at least one"):
+        schema({**MINIMAL, "strings": [{"name": "East"}]})
+    with pytest.raises(cv.Invalid):
+        schema({**MINIMAL, "strings": [{"name": "x" * 17, "power": "east"}]})
+    with pytest.raises(cv.Invalid):
+        schema({**MINIMAL, "strings": [{"power": "east"}] * 9})
+
+
+def test_limit_feedback_needs_a_write_back(
+    schema: Callable[[ConfigType], ConfigType],
+) -> None:
+    feedback = {"power_limit_feedback": "reported_limit"}
+    with pytest.raises(cv.Invalid, match="power_limit_feedback"):
+        schema({**MINIMAL, **feedback})
+    write_back = {"power_limit_number_id": "power_limit"}
+    assert schema({**MINIMAL, **write_back, **feedback})
+    with pytest.raises(cv.Invalid, match="power_limit_feedback_delay"):
+        schema({**MINIMAL, **write_back, "power_limit_feedback_delay": "30s"})
+
+
+def test_limit_mismatch_needs_feedback(sunspec: ModuleType) -> None:
+    module = importlib.import_module("components.sunspec.binary_sensor")
+
+    class Full(dict):
+        def get_path_for_id(self, _id: ID) -> list[object]:
+            return ["sunspec", 0, "id"]
+
+        def get_config_for_path(self, path: list[object]) -> ConfigType:
+            return self[path[0]][path[1]]
+
+    def validate(hub: ConfigType) -> None:
+        token = fv.full_config.set(Full(sunspec=[hub]))
+        try:
+            module.FINAL_VALIDATE_SCHEMA(
+                {"sunspec_id": ID("server"), "limit_mismatch": {}}
+            )
+        finally:
+            fv.full_config.reset(token)
+
+    with pytest.raises(cv.Invalid, match="power_limit_feedback"):
+        validate({"id": ID("server")})
+    validate({"id": ID("server"), "power_limit_feedback": ID("reported")})

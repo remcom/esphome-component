@@ -164,6 +164,14 @@ sensor:
     accuracy_decimals: 2
     filters:
       - multiply: 0.01
+  - platform: modbus_controller
+    modbus_controller_id: inverter
+    id: reported_limit
+    register_type: holding
+    address: 3051
+    value_type: S_WORD
+    filters:
+      - multiply: 0.01
   - platform: sunspec
     power_limit:
       name: Requested power limit
@@ -182,6 +190,8 @@ binary_sensor:
   - platform: sunspec
     limiting:
       name: Power limited
+    limit_mismatch:
+      name: Inverter ignores the limit
 
 number:
   - platform: modbus_controller
@@ -213,5 +223,6 @@ sunspec:
   dc_current: dc_current
   fault: inverter_fault
   power_limit_number_id: power_limit
+  power_limit_feedback: reported_limit
   # Modbus TCP has no password: only the energy manager may connect and limit the inverter
   allowed_ips: ${energy_manager_ip}

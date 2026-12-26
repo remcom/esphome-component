@@ -8,7 +8,7 @@ Built for a **Solis single-phase inverter** bridged via an ESP32 (m5stack-atom, 
 
 ## Features
 
-- SunSpec Models 1 (Common), 101/103 (Single/Three-phase inverter), 120 (Nameplate), 123 (Controls)
+- SunSpec Models 1 (Common), 101/103 (Single/Three-phase inverter), 120 (Nameplate), 123 (Controls), 160 (power per string, optional)
 - FC03/FC04 read registers, FC06/FC16 write — power limit (WMaxLimPct), enable (WMaxLim_Ena) and revert timeout (WMaxLimPct_RvrtTms)
 - Power limit write-back to inverter over RS485 via `modbus_controller` or a `number` entity, forwarded only when the limit changes
 - `on_power_limit` automation trigger for custom write-back logic
@@ -71,6 +71,14 @@ sunspec:
   # power_factor: power_factor       # optional (-1 to 1)
   # fault: inverter_fault            # optional binary sensor, on = inverter fault
 
+  # Optional: power per string (MPPT input), Model 160
+  # strings:
+  #   - name: East
+  #     voltage: east_voltage
+  #     current: east_current
+  #   - name: West
+  #     power: west_power
+
   # Three-phase only (phases: 3)
   # ac_current_phase_a: current_l1
   # ac_current_phase_b: current_l2
@@ -92,6 +100,9 @@ sunspec:
   #   - logger.log:
   #       format: "Power limit %.1f%% (enabled: %d)"
   #       args: [level, enabled]
+
+  # Check that the inverter uses the limit, see Power Limiting
+  # power_limit_feedback: reported_limit
 
   # Fail-safes, see Power Limiting
   # default_revert_timeout: 10min
@@ -160,12 +171,15 @@ number:
 | `reactive_power` | no | ESPHome sensor ID for reactive power (var) |
 | `power_factor` | no | ESPHome sensor ID for the power factor (-1 to 1; served as a percentage) |
 | `fault` | no | ESPHome binary sensor ID that is on while the inverter reports a fault: the inverter state (`St`) is then *Fault* (7). Without fresh `ac_power` it stays *Off* |
+| `strings` | no | List of 1–8 strings (MPPT inputs), each with an optional `name` (ASCII, max 16 chars, default `String 1`, …) and sensor IDs `power` (W), `voltage` (V), `current` (A), `energy` (kWh) and `temperature` (°C). At least one of the first three; without `power` it is voltage × current. Adds Model 160 |
 | `power_limit_number_id` | no | ESPHome `number` entity ID to route power limit through (recommended). Cannot be combined with `modbus_controller_id`. The number must accept `0` and `110` (`min_value` ≤ 0, `max_value` ≥ 110): a value outside its range is dropped, so a number with `max_value: 100` would never leave curtailment. Config validation checks the `min_value`/`max_value` keys in YAML; a number platform that sets its bounds in code is checked at boot instead, and sunspec then fails to set up with an error in the log |
 | `modbus_controller_id` | no | ID of your `modbus_controller` component (required together with `power_limit_register`) |
 | `power_limit_register` | no | RS485 register address (0–65535) for direct power limit write (legacy; required together with `modbus_controller_id`) |
 | `power_limit_multiply` | no | Register units per percent for `power_limit_register`, 1–655 (default `1`). **Solis register 3051 counts in 0.01 %: set `100`**, or a limit of 50 % is written as 0.5 % and "full power" as 1 % |
 | `default_revert_timeout` | no | Revert timeout for energy managers that never write `WMaxLimPct_RvrtTms` (default `0s`: no revert; at most 1 day) |
 | `restore_full_power_after` | no | Write full power this long after boot when no limit command arrived (default: off). Needs a write-back option or `on_power_limit` |
+| `power_limit_feedback` | no | ESPHome sensor ID with the limit the inverter reports, in % (100 or more = full power). Compared with the requested limit, see [Power Limiting](#power-limiting) |
+| `power_limit_feedback_delay` | no | Time the inverter gets to take over a new limit, and the sensor to read it (default `60s`) |
 | `on_power_limit` | no | Automation triggered on limit commands; provides `level` (float, %) and `enabled` (bool) |
 
 ### Entities
@@ -175,8 +189,9 @@ number:
 | `sensor` | `power_limit` | Limit in force in %; 100 while the inverter is not limited |
 | `sensor` | `connected_clients` | Number of connected Modbus TCP clients (diagnostic) |
 | `binary_sensor` | `limiting` | On while a limit is enabled |
+| `binary_sensor` | `limit_mismatch` | On while the inverter reports another limit than requested (diagnostic; needs `power_limit_feedback`) |
 
-With several `sunspec:` instances, set `sunspec_id` on the platform entry. The entities show what the energy manager asked for, not what the inverter confirmed.
+With several `sunspec:` instances, set `sunspec_id` on the platform entry. `power_limit` and `limiting` show what the energy manager asked for; `limit_mismatch` tells whether the inverter follows.
 
 ## SunSpec Register Map
 
@@ -187,6 +202,9 @@ With several `sunspec:` instances, set `sunspec_id` on the platform entry. The e
 | 40122–40149 | 120 | Nameplate (DER type, rated power) |
 | 40150–40175 | 123 | Controls (WMaxLimPct @ 40155, WMaxLim_Ena @ 40159) |
 | 40176–40177 | — | End model (ID 0xFFFF, length 0) |
+
+With `strings`, Model 160 (Multiple MPPT) starts at 40176: 10 registers, then 20 per string (ID, name, current,
+voltage, power, energy, temperature, state). The end model follows it.
 
 ## Power Limiting
 
@@ -207,6 +225,31 @@ Write `WMaxLimPct` (register 40155, scale factor -2, so `10000` = 100.00 %) and 
 - Writes are asynchronous — executed on the Modbus controller's next poll cycle
 
 **Via `on_power_limit` automation:** fires on every limit command (including unchanged repeats and revert-timeout expiry) with `level` (0–100, float) and `enabled` (bool), in addition to any write-back configured above.
+
+**Checking the limit (`power_limit_feedback`):** an inverter can acknowledge a limit and still not use it, or
+lose it at a restart. Give the component a sensor that reads the limit back from the inverter, and it
+compares the two every second. When they differ by more than 1 % for a limit that is older than
+`power_limit_feedback_delay`, `limit_mismatch` turns on and the component has a warning. It only warns; the
+write-back above is not repeated faster. Nothing is compared before the first command after boot.
+
+```yaml
+sensor:
+  - platform: modbus_controller
+    modbus_controller_id: modbus_master
+    id: reported_limit
+    register_type: holding
+    address: 3051           # Solis; read back from the register the limit is written to
+    value_type: S_WORD
+    filters:
+      - multiply: 0.01
+
+sunspec:
+  # ...
+  power_limit_feedback: reported_limit
+```
+
+Choose a delay longer than the sensor's update interval. Reading the register back shows that the inverter
+stored the limit; a register with the limit in force, if your inverter has one, is the better source.
 
 On ESP32 reboot, `WMaxLim_Ena` defaults to `0` and `WMaxLimPct` defaults to `10000` (100.00 %). The inverter's own power limit state is not read back on startup — re-apply any desired limit after reboot. An inverter that was limited when the ESP restarted therefore stays limited until the next command. With `restore_full_power_after` the component writes full power when no limit command came within that time after boot; any command cancels it. It is off by default because it writes to the inverter without being asked.
 

@@ -16,6 +16,9 @@ ESPHOME_LOG_TAG(TAG, "sunspec");
 
 // Re-forward an unchanged power limit this often, so a write the inverter missed is retried
 static constexpr uint32_t LIMIT_REFRESH_MS = 300000;
+#ifdef USE_SUNSPEC_LIMIT_FEEDBACK
+static constexpr float LIMIT_TOLERANCE = 1.0f;  // %, inverters round
+#endif
 static constexpr const char *RESTORE_TIMER = "restore_full_power";
 #ifdef USE_SUNSPEC_MODBUS_CONTROLLER
 // First retry of a failed limit write; the delay doubles up to LIMIT_REFRESH_MS (inverters are offline at night)
@@ -96,6 +99,11 @@ void SunspecComponent::encode_string_(uint16_t *dest, const char *s, uint8_t reg
     uint8_t lo = (i * 2u + 1 < len) ? static_cast<uint8_t>(s[i * 2 + 1]) : 0;
     dest[i] = encode_uint16(hi, lo);
   }
+}
+
+// An acc32 in Wh from a sensor in kWh
+static uint32_t kwh_to_wh(float kwh) {
+  return static_cast<uint32_t>(std::min(static_cast<double>(kwh) * 1000.0, 4294967295.0));
 }
 
 // ---------- static register map ----------
@@ -196,10 +204,80 @@ void SunspecComponent::init_static_registers_() {
   this->set_reg_(40174, NI_INT16);    // OutPFSet_SF
   this->set_reg_(40175, NI_INT16);    // VArPct_SF
 
+#ifdef USE_SUNSPEC_STRINGS
+  if (this->string_count_ > 0)
+    this->init_strings_();
+#endif
+
   // --- End Model (ID 0xFFFF, length 0) ---
-  this->set_reg_(40176, 0xFFFF);
-  this->set_reg_(40177, 0);
+  this->registers_[this->reg_count_ - 2] = 0xFFFF;
+  this->registers_[this->reg_count_ - 1] = 0;
 }
+
+#ifdef USE_SUNSPEC_STRINGS
+// --- Multiple MPPT Block (Model 160) ---
+void SunspecComponent::init_strings_() {
+  const uint16_t length = MPPT_HEADER_LEN + this->string_count_ * MPPT_STRING_LEN;
+  this->reg_count_ += length;
+  this->set_reg_(REG_MPPT, 160);                          // Model ID
+  this->set_reg_(REG_MPPT + 1, length - 2);               // Length
+  this->set_reg_(REG_MPPT + 2, sunssf(-2));               // DCA_SF
+  this->set_reg_(REG_MPPT + 3, sunssf(-1));               // DCV_SF
+  this->set_reg_(REG_MPPT + 4, sunssf(this->power_sf_));  // DCW_SF
+  this->set_reg_(REG_MPPT + 5, 0);                        // DCWH_SF
+  this->set_reg_(REG_MPPT + 6, 0);                        // Evt (no events)
+  this->set_reg_(REG_MPPT + 7, 0);
+  this->set_reg_(REG_MPPT + 8, this->string_count_);  // N
+  // TmsPer -- stays NI
+
+  for (uint8_t i = 0; i < this->string_count_; i++) {
+    const uint16_t base = REG_MPPT + MPPT_HEADER_LEN + i * MPPT_STRING_LEN;
+    this->set_reg_(base, i + 1);  // ID
+    this->encode_string_(&this->registers_[base + 1 - BASE_ADDR], this->strings_[i].name, 8);
+    // +9..+17: DCA, DCV, DCW, DCWH (2), Tms (2, stays NI), Tmp, DCSt -- updated in update_string_()
+    this->set_reg_(base + 12, 0);  // DCWH: 0 is "not implemented" for an accumulator
+    this->set_reg_(base + 13, 0);
+    this->set_reg_(base + 18, 0);  // DCEvt (no events)
+    this->set_reg_(base + 19, 0);
+    this->update_string_(i);
+  }
+}
+
+float SunspecComponent::string_value_(const SolarString &str, StringValue value) const {
+  const sensor::Sensor *s = str.sensors[value];
+  if (s == nullptr || !s->has_state())
+    return NAN;
+  // The energy is an accumulator; the last known total stays valid
+  if (value != STRING_VALUE_ENERGY && this->stale_timeout_ms_ > 0 &&
+      millis() - str.last_update[value] >= this->stale_timeout_ms_)
+    return NAN;
+  return s->get_state();
+}
+
+void SunspecComponent::update_string_(uint8_t index) {
+  const SolarString &str = this->strings_[index];
+  const uint16_t base = REG_MPPT + MPPT_HEADER_LEN + index * MPPT_STRING_LEN;
+  const float voltage = this->string_value_(str, STRING_VALUE_VOLTAGE);
+  const float current = this->string_value_(str, STRING_VALUE_CURRENT);
+  float power = this->string_value_(str, STRING_VALUE_POWER);
+  if (str.sensors[STRING_VALUE_POWER] == nullptr)
+    power = voltage * current;  // NaN unless both are known
+  this->set_reg_(base + 9, to_u16_sf(current, -2));
+  this->set_reg_(base + 10, to_u16_sf(voltage, -1));
+  this->set_reg_(base + 11, to_u16_sf(power, this->power_sf_));
+  const float energy = this->string_value_(str, STRING_VALUE_ENERGY);
+  if (energy >= 0.0f) {  // false for NaN
+    const uint32_t wh = kwh_to_wh(energy);
+    this->set_reg_(base + 12, static_cast<uint16_t>(wh >> 16));
+    this->set_reg_(base + 13, static_cast<uint16_t>(wh & 0xFFFF));
+  }
+  this->set_reg_(base + 16, to_sf(this->string_value_(str, STRING_VALUE_TEMPERATURE), 0));
+  uint16_t state = ST_OFF;
+  if (!std::isnan(power))
+    state = power > 5.0f ? ST_MPPT : ST_SLEEPING;
+  this->set_reg_(base + 17, state);
+}
+#endif
 
 // ---------- lifecycle ----------
 
@@ -248,6 +326,19 @@ void SunspecComponent::setup() {
       this->slot_fresh_[slot] = true;
     this->update_slot_(slot);
   }
+#ifdef USE_SUNSPEC_STRINGS
+  for (uint8_t i = 0; i < this->string_count_; i++) {
+    for (uint8_t value = 0; value < STRING_VALUE_COUNT; value++) {
+      if (this->strings_[i].sensors[value] == nullptr)
+        continue;
+      this->strings_[i].last_update[value] = now;
+      this->strings_[i].sensors[value]->add_on_state_callback([this, i, value](float) {
+        this->strings_[i].last_update[value] = millis();
+        this->update_string_(i);
+      });
+    }
+  }
+#endif
 #ifdef USE_SUNSPEC_FAULT
   if (this->fault_ != nullptr) {
     // Not add_on_state_callback(), which skips the first state: a fault that is there at boot
@@ -291,6 +382,10 @@ void SunspecComponent::setup() {
 
   if (this->stale_timeout_ms_ > 0)
     this->set_interval(1000, [this]() { this->check_stale_slots_(); });
+#ifdef USE_SUNSPEC_LIMIT_FEEDBACK
+  if (this->limit_feedback_ != nullptr)
+    this->set_interval(1000, [this]() { this->check_limit_feedback_(); });
+#endif
 
   // The inverter keeps its limit across our reboot while WMaxLim_Ena starts at 0, so nobody would
   // lift it. A limit command that arrives first cancels this.
@@ -351,6 +446,18 @@ void SunspecComponent::dump_config() {
   LOG_SENSOR_WITH_DEDUP("  ", "Connected Clients", this->connected_clients_sensor_);
 #ifdef USE_BINARY_SENSOR
   LOG_BINARY_SENSOR("  ", "Limiting", this->limiting_binary_sensor_);
+  LOG_BINARY_SENSOR("  ", "Limit Mismatch", this->limit_mismatch_binary_sensor_);
+#endif
+#ifdef USE_SUNSPEC_STRINGS
+  for (uint8_t i = 0; i < this->string_count_; i++) {
+    ESP_LOGCONFIG(TAG, "  String %u: '%s'", i + 1, this->strings_[i].name);
+    for (auto *s : this->strings_[i].sensors) {
+      LOG_SENSOR("    ", "Sensor", s);
+    }
+  }
+#endif
+#ifdef USE_SUNSPEC_LIMIT_FEEDBACK
+  LOG_SENSOR("  ", "Power Limit Feedback", this->limit_feedback_);
 #endif
   if (this->default_revert_ms_ != 0)
     ESP_LOGCONFIG(TAG, "  Default revert timeout: %" PRIu32 " s", this->default_revert_ms_ / 1000);
@@ -539,7 +646,7 @@ void SunspecComponent::update_slot_(uint8_t slot) {
       if (energy != nullptr && energy->has_state()) {
         float e = energy->get_state();
         if (!std::isnan(e) && e >= 0) {
-          auto wh = static_cast<uint32_t>(std::min(static_cast<double>(e) * 1000.0, 4294967295.0));
+          const uint32_t wh = kwh_to_wh(e);
           this->set_reg_(40094, static_cast<uint16_t>(wh >> 16));
           this->set_reg_(40095, static_cast<uint16_t>(wh & 0xFFFF));
         }
@@ -589,6 +696,10 @@ void SunspecComponent::check_stale_slots_() {
     ESP_LOGW(TAG, "Sensor '%s' has not updated for %" PRIu32 " ms; reporting as not implemented",
              LOG_STR_ARG(this->sensors_[slot]->get_log_name()), this->stale_timeout_ms_);
   }
+#ifdef USE_SUNSPEC_STRINGS
+  for (uint8_t i = 0; i < this->string_count_; i++)
+    this->update_string_(i);
+#endif
 }
 
 // ---------- TCP framing ----------
@@ -694,7 +805,7 @@ void SunspecComponent::handle_frame_(Client &c, uint16_t frame_len) {
       this->send_exception_(c, txid, uid, fc, 0x03);
       return;
     }
-    if (start < BASE_ADDR || static_cast<uint32_t>(start) + count > BASE_ADDR + REG_COUNT) {
+    if (start < BASE_ADDR || static_cast<uint32_t>(start) + count > BASE_ADDR + this->reg_count_) {
       this->send_exception_(c, txid, uid, fc, 0x02);
       return;
     }
@@ -843,6 +954,12 @@ void SunspecComponent::forward_power_limit_() {
   // periodic refresh) so the inverter bus isn't flooded and EEPROM-backed limits aren't worn
   const uint32_t limit = enabled ? this->get_reg_(REG_WMAXLIMPCT) : LIMIT_DISABLED;
   const uint32_t now = App.get_loop_component_start_time();
+#ifdef USE_SUNSPEC_LIMIT_FEEDBACK
+  if (limit != this->requested_limit_) {
+    this->requested_limit_ = limit;
+    this->requested_at_ms_ = now;
+  }
+#endif
   if (limit == this->applied_limit_ && now - this->applied_at_ms_ < LIMIT_REFRESH_MS) {
     ESP_LOGV(TAG, "Power limit unchanged, not forwarding");
     return;
@@ -880,6 +997,34 @@ void SunspecComponent::forward_power_limit_() {
 #endif
   // Trigger-only setups are valid; on_power_limit automations were already fired above
 }
+
+#ifdef USE_SUNSPEC_LIMIT_FEEDBACK
+// Compares the limit the inverter reports with the requested one, once it had time to take it over.
+void SunspecComponent::check_limit_feedback_() {
+  if (this->requested_limit_ == LIMIT_UNKNOWN || !this->limit_feedback_->has_state() ||
+      millis() - this->requested_at_ms_ < this->limit_feedback_delay_ms_)
+    return;
+  const float reported = this->limit_feedback_->get_state();
+  if (std::isnan(reported))
+    return;  // inverter offline
+  const float requested = this->requested_limit_ == LIMIT_DISABLED ? 100.0f : this->requested_limit_ * 0.01f;
+  // Inverters report 100 or more (Solis: 110) for full power
+  const bool mismatch = std::fabs(std::min(reported, 100.0f) - requested) > LIMIT_TOLERANCE;
+#ifdef USE_BINARY_SENSOR
+  PUBLISH_STATE(this->limit_mismatch_binary_sensor_, mismatch);
+#endif
+  if (mismatch == this->limit_mismatch_)
+    return;
+  this->limit_mismatch_ = mismatch;
+  if (mismatch) {
+    ESP_LOGW(TAG, "Inverter reports a power limit of %.2f%%, requested: %.2f%%", reported, requested);
+    this->status_set_warning(LOG_STR("Inverter uses another power limit"));
+  } else {
+    ESP_LOGI(TAG, "Inverter reports the requested power limit");
+    this->status_clear_warning();
+  }
+}
+#endif
 
 #ifdef USE_SUNSPEC_MODBUS_CONTROLLER
 void SunspecComponent::on_limit_write_failed_(const char *reason) {

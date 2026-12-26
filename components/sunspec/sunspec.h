@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cmath>
 #include <memory>
 
@@ -24,7 +25,17 @@
 namespace esphome::sunspec {
 
 static constexpr uint16_t BASE_ADDR = 40000;
-static constexpr uint16_t REG_COUNT = 178;  // 40000-40177, incl. end model header
+#ifdef USE_SUNSPEC_STRINGS
+// Model 160 (Multiple MPPT): a header, then one block per string. USE_SUNSPEC_STRINGS is the largest
+// number of strings of all instances.
+static constexpr uint16_t MPPT_HEADER_LEN = 10;
+static constexpr uint16_t MPPT_STRING_LEN = 20;
+static constexpr uint16_t MPPT_MAX_LEN = MPPT_HEADER_LEN + USE_SUNSPEC_STRINGS * MPPT_STRING_LEN;
+#else
+static constexpr uint16_t MPPT_MAX_LEN = 0;
+#endif
+static constexpr uint16_t REG_MPPT = 40176;                // or the end model
+static constexpr uint16_t REG_COUNT = 178 + MPPT_MAX_LEN;  // 40000-40177, incl. end model header
 static constexpr uint16_t MAX_BUF = 260;
 static constexpr uint32_t IDLE_TIMEOUT_MS = 300000;  // reap clients silent for 5 minutes
 
@@ -72,6 +83,24 @@ enum SensorSlot : uint8_t {
   SLOT_COUNT,
 };
 
+#ifdef USE_SUNSPEC_STRINGS
+enum StringValue : uint8_t {
+  STRING_VALUE_POWER = 0,
+  STRING_VALUE_VOLTAGE,
+  STRING_VALUE_CURRENT,
+  STRING_VALUE_ENERGY,
+  STRING_VALUE_TEMPERATURE,
+  STRING_VALUE_COUNT,
+};
+
+// One string (MPPT input) of the inverter
+struct SolarString {
+  const char *name{""};
+  sensor::Sensor *sensors[STRING_VALUE_COUNT]{};
+  uint32_t last_update[STRING_VALUE_COUNT]{};
+};
+#endif
+
 struct Client {
   std::unique_ptr<socket::Socket> sock;
   uint8_t buf[MAX_BUF];
@@ -84,6 +113,7 @@ class SunspecComponent : public Component {
   SUB_SENSOR_WITH_DEDUP(connected_clients, uint8_t)
 #ifdef USE_BINARY_SENSOR
   SUB_BINARY_SENSOR(limiting)
+  SUB_BINARY_SENSOR(limit_mismatch)
 #endif
 
  public:
@@ -131,6 +161,21 @@ class SunspecComponent : public Component {
   void set_fault(binary_sensor::BinarySensor *s) { this->fault_ = s; }
 #endif
 
+#ifdef USE_SUNSPEC_STRINGS
+  /// The name must outlive the component (codegen passes string literals)
+  void add_string(const char *name) { this->strings_[this->string_count_++].name = name; }
+  void set_string_sensor(uint8_t index, StringValue value, sensor::Sensor *s) {
+    this->strings_[index].sensors[value] = s;
+  }
+#endif
+#ifdef USE_SUNSPEC_LIMIT_FEEDBACK
+  /// The limit the inverter reports, in percent; compared with the requested one after `delay_ms`
+  void set_limit_feedback(sensor::Sensor *s, uint32_t delay_ms) {
+    this->limit_feedback_ = s;
+    this->limit_feedback_delay_ms_ = delay_ms;
+  }
+#endif
+
   /// Revert timeout for clients that leave WMaxLimPct_RvrtTms at "not implemented"; 0 = none
   void set_default_revert_timeout(uint32_t timeout_ms) { this->default_revert_ms_ = timeout_ms; }
   /// Disable the limit this long after boot unless a limit command arrives first
@@ -158,6 +203,10 @@ class SunspecComponent : public Component {
   bool get_power_limit_enabled() const { return this->get_reg_(REG_WMAXLIM_ENA) == 1; }
 
  protected:
+  // Sentinels for a limit, next to WMaxLimPct raw values
+  static constexpr uint32_t LIMIT_DISABLED = 0x10000;  // above any valid WMaxLimPct
+  static constexpr uint32_t LIMIT_UNKNOWN = 0x10001;   // nothing forwarded since boot
+
   // Config
   uint16_t port_{502};
   uint8_t max_connections_{4};
@@ -178,6 +227,19 @@ class SunspecComponent : public Component {
   bool slot_fresh_[SLOT_COUNT]{};
 #ifdef USE_SUNSPEC_FAULT
   binary_sensor::BinarySensor *fault_{nullptr};
+#endif
+
+#ifdef USE_SUNSPEC_STRINGS
+  std::array<SolarString, USE_SUNSPEC_STRINGS> strings_{};
+  uint8_t string_count_{0};
+#endif
+
+#ifdef USE_SUNSPEC_LIMIT_FEEDBACK
+  sensor::Sensor *limit_feedback_{nullptr};
+  uint32_t limit_feedback_delay_ms_{0};
+  uint32_t requested_limit_{LIMIT_UNKNOWN};
+  uint32_t requested_at_ms_{0};
+  bool limit_mismatch_{false};
 #endif
 
   // Power limit write-back
@@ -206,9 +268,7 @@ class SunspecComponent : public Component {
   bool power_limit_number_range_ok_() const;
 #endif
   LazyCallbackManager<void(float, bool)> power_limit_callback_;  // allocates only with on_power_limit
-  // Last limit forwarded to the inverter: WMaxLimPct raw value, or one of the sentinels below
-  static constexpr uint32_t LIMIT_DISABLED = 0x10000;  // above any valid WMaxLimPct
-  static constexpr uint32_t LIMIT_UNKNOWN = 0x10001;   // nothing forwarded since boot
+  // Last limit forwarded to the inverter: WMaxLimPct raw value or a sentinel
   uint32_t applied_limit_{LIMIT_UNKNOWN};
   uint32_t applied_at_ms_{0};
   // WMaxLimPct_RvrtTms: revert to WMaxLim_Ena = 0 when no new limit command arrives in time
@@ -219,6 +279,7 @@ class SunspecComponent : public Component {
 
   // Register bank
   uint16_t registers_[REG_COUNT]{};
+  uint16_t reg_count_{178};  // served; fewer than REG_COUNT when another instance has more strings
 
   // TCP server
   std::unique_ptr<socket::ListenSocket> server_;
@@ -232,6 +293,14 @@ class SunspecComponent : public Component {
   void encode_string_(uint16_t *dest, const char *s, uint8_t reg_count);
   void update_slot_(uint8_t slot);
   void check_stale_slots_();
+#ifdef USE_SUNSPEC_STRINGS
+  void init_strings_();
+  void update_string_(uint8_t index);
+  float string_value_(const SolarString &str, StringValue value) const;
+#endif
+#ifdef USE_SUNSPEC_LIMIT_FEEDBACK
+  void check_limit_feedback_();
+#endif
   void accept_clients_(uint32_t now);
   void process_client_(Client &c, uint32_t now);
   void process_frames_(Client &c);

@@ -4,6 +4,7 @@ Build:  esphome compile tests/components/sunspec/test-modbus.host.yaml
 Run:    pytest tests/sunspec/test_host_build.py --host-builds -v
 """
 
+import asyncio
 from collections.abc import Callable, Iterator
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import select
 import time
 import tty
 
+from aioesphomeapi import APIClient
 from pymodbus.client import ModbusTcpClient
 import pytest
 
@@ -130,12 +132,76 @@ def test_default_revert_timeout_and_entities(
     program.wait_log(r"'SunSpec clients' >> 0")
 
 
+def set_reported_limit(value: float) -> None:
+    async def run() -> None:
+        client = APIClient("127.0.0.1", API_PORT, None)
+        await client.connect(login=True)
+        try:
+            entities, _ = await client.list_entities_services()
+            key = next(e.key for e in entities if e.name == "Reported limit")
+            client.number_command(key, value)
+            await asyncio.sleep(0.2)
+        finally:
+            await client.disconnect()
+
+    asyncio.run(run())
+
+
+def test_limit_feedback(inverter: FakeInverter, start_host_program: Callable) -> None:
+    """The inverter acknowledges a limit but keeps using another one."""
+    program = start_host_program("sunspec", "sunspec-modbus-host")
+    client = connect()
+    set_reported_limit(110)
+    # 60 %, no revert
+    reply = client.write_registers(40155, [6000, 0xFFFF, 0, 0xFFFF, 1], device_id=1)
+    assert not reply.isError()
+    assert inverter.expect_write(timeout=3) == 6000
+    program.wait_log(r"reports a power limit of 110\.00%, requested: 60\.00%")
+    program.wait_log(r"'Limit mismatch' >> ON")
+    set_reported_limit(60.4)  # rounded by the inverter
+    program.wait_log(r"'Limit mismatch' >> OFF")
+
+    # Full power is 100 or more
+    reply = client.write_registers(40159, [0], device_id=1)
+    assert not reply.isError()
+    assert inverter.expect_write(timeout=3) == 10000
+    set_reported_limit(110)
+    time.sleep(2.5)
+    assert program.count_log(r"'Limit mismatch' >> ON") == 1
+    client.close()
+
+
+def test_strings(inverter: FakeInverter, start_host_program: Callable) -> None:
+    """Model 160 follows the controls block; the end model comes after it."""
+    program = start_host_program("sunspec", "sunspec-modbus-host")
+    client = connect()
+    for sensor in ("1_power", "1_energy", "1_temperature", "2_voltage", "2_current"):
+        program.wait_log(rf"'string_{sensor}' >> ", timeout=8)
+    time.sleep(0.2)
+    header = read(client, 40176, 10)
+    assert header == [160, 48, 0xFFFE, 0xFFFF, 0, 0, 0, 0, 2, 0xFFFF]
+    east = read(client, 40186, 20)
+    assert east[0] == 1
+    assert b"".join(r.to_bytes(2, "big") for r in east[1:9]) == b"East".ljust(16, b"\0")
+    # Current and voltage not known, 1500 W, 100.5 kWh, 35 °C, MPPT
+    assert east[9:14] == [0xFFFF, 0xFFFF, 1500, 100500 >> 16, 100500 & 0xFFFF]
+    assert east[16:] == [35, 4, 0, 0]
+    second = read(client, 40206, 20)
+    assert second[0] == 2
+    assert second[1:3] == [0x5374, 0x7269]  # "String 2"
+    assert second[9:14] == [275, 4000, 1100, 0, 0]
+    assert second[16:18] == [0x8000, 4]
+    assert read(client, 40226, 2) == [0xFFFF, 0]
+    assert client.read_holding_registers(40228, count=1, device_id=1).isError()
+    client.close()
+
+
 def test_reactive_power_and_fault(
     inverter: FakeInverter, start_host_program: Callable, press_button: Callable
 ) -> None:
     program = start_host_program("sunspec", "sunspec-modbus-host")
     client = connect()
-    for sensor in ("apparent_power", "reactive_power", "power_factor"):
+    for sensor in ("ac_power", "apparent_power", "reactive_power", "power_factor"):
         program.wait_log(rf"'{sensor}' >> ", timeout=8)
     time.sleep(0.5)
     va, va_sf, var, var_sf, pf, pf_sf = read(client, 40088, 6)
