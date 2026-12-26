@@ -53,6 +53,8 @@ ATTR_DETECT_ZONE_MOTION = 0x0115
 ATTR_LOCATION_TRACKING_DATA = 0x0117
 ATTR_ANGLE_SENSOR_DATA = 0x0120
 ATTR_ZONE_SENSITIVITY = 0x0151
+ATTR_ZONE_CLOSE_AWAY = 0x0153
+ATTR_ZONE_ACTIVATION_LIST = 0x0202
 ATTR_TEMPERATURE = 0x0128
 ATTR_THERMO_DATA = 0x0141
 ATTR_ZONE_PRESENCE = 0x0142
@@ -60,7 +62,8 @@ ATTR_DEVICE_DIRECTION = 0x0143
 
 TARGET_RECORD_LEN = 14
 
-# Configuration writes for tests/components/aqara_fp2/common.yaml (interference grid, one zone).
+# Configuration writes for tests/components/aqara_fp2/common.yaml (interference grid, a zone and
+# a second one without an area).
 EXPECTED_CONFIG = [
     ATTR_MONITOR_MODE,
     0x0122,  # left/right reverse
@@ -80,8 +83,11 @@ EXPECTED_CONFIG = [
     0x0110,  # interference map
     ATTR_ZONE_MAP,
     0x0151,  # zone 1 sensitivity
-    0x0202,  # zone activation list
+    ATTR_ZONE_MAP,
+    0x0151,  # zone 2 sensitivity
+    ATTR_ZONE_ACTIVATION_LIST,
     0x0153,  # zone 1 close/away enable
+    0x0153,  # zone 2 close/away enable
 ]
 
 
@@ -468,6 +474,101 @@ def test_sensitivity_changed_before_configuration(radar: FakeRadar) -> None:
     frames = radar.configure()
     write = next(f for f in frames if f.attr == ATTR_PRESENCE_SENSITIVITY)
     assert write.payload[3] == 1
+
+
+def set_numbers(**values: int) -> None:
+    """Set number entities, given as Name_Corner=value."""
+
+    async def run() -> None:
+        client = APIClient("127.0.0.1", API_PORT, None)
+        await client.connect(login=True)
+        try:
+            entities, _ = await client.list_entities_services()
+            keys = {entity.name: entity.key for entity in entities}
+            for name, value in values.items():
+                client.number_command(keys[name.replace("_", " ")], value)
+            await asyncio.sleep(0.2)
+        finally:
+            await client.disconnect()
+
+    asyncio.run(run())
+
+
+def zone_map(first_row: int, rows: int, columns: int) -> bytes:
+    grid = bytes(2 * first_row) + columns.to_bytes(2, "big") * rows
+    return grid + bytes(40 - len(grid))
+
+
+def acknowledge_writes(radar: FakeRadar) -> list[Frame]:
+    frames = []
+    while (frame := radar.read_frame(1.5)) is not None:
+        assert frame.op == OP_WRITE
+        frames.append(frame)
+        radar.ack(frame)
+    return frames
+
+
+@pytest.fixture
+def default_zones(radar: FakeRadar, press_button: Callable) -> Iterator[None]:
+    """The zone numbers are stored, also between test runs."""
+    press_button(API_PORT, "Default zones")
+    yield
+    press_button(API_PORT, "Default zones")
+
+
+@pytest.mark.usefixtures("default_zones")
+def test_zone_drawn_at_runtime(radar: FakeRadar) -> None:
+    frames = radar.configure()
+    activation = next(f for f in frames if f.attr == ATTR_ZONE_ACTIVATION_LIST)
+    assert activation.payload[5:8] == bytes([0, 1, 0])  # zone 2 has no area yet
+    radar.wait_log(r"'Sofa X1' >> 3")
+
+    # Corners in any order; only the changed zone is sent, once.
+    set_numbers(Desk_X1=14, Desk_Y1=6, Desk_X2=13, Desk_Y2=5)
+    frames = acknowledge_writes(radar)
+    assert [frame.attr for frame in frames] == [
+        ATTR_ZONE_MAP,
+        ATTR_ZONE_SENSITIVITY,
+        ATTR_ZONE_ACTIVATION_LIST,
+        ATTR_ZONE_CLOSE_AWAY,
+    ]
+    # Columns 13 and 14 are the last two bits of the map's rows.
+    assert frames[0].payload[5:] == bytes([2]) + zone_map(4, 2, 0x0003)
+    assert frames[2].payload[5:8] == bytes([0, 1, 2])
+    radar.wait_log(r"'Desk presence' >> OFF")
+    radar.report(ATTR_ZONE_PRESENCE, TYPE_UINT16, b"\x02\x01")
+    assert radar.expect_frame().op == OP_ACK
+    radar.wait_log(r"'Desk presence' >> ON")
+
+    # A corner at 0 removes the zone.
+    start = len(radar.log)
+    set_numbers(Desk_X1=0)
+    frames = acknowledge_writes(radar)
+    assert frames[0].payload[5:] == bytes([2]) + bytes(40)
+    assert frames[2].payload[5:8] == bytes([0, 1, 0])
+    radar.wait_log(r"'Desk presence' >> UNKNOWN", start=start)
+
+
+@pytest.mark.usefixtures("default_zones")
+def test_zone_drawn_before_configuration(radar: FakeRadar) -> None:
+    set_numbers(Sofa_X1=1, Sofa_X2=1)
+    radar.expect_silence(0.3)
+    frames = radar.configure()
+    assert len(frames) == len(EXPECTED_CONFIG)
+    sofa = next(f for f in frames if f.attr == ATTR_ZONE_MAP)
+    assert sofa.payload[5:] == bytes([1]) + zone_map(0, 3, 0x2000)
+
+
+@pytest.mark.usefixtures("default_zones")
+def test_unacknowledged_zone_change_sent_again(radar: FakeRadar) -> None:
+    radar.configure()
+    set_numbers(Sofa_X2=4)
+    radar.heartbeat()  # radar_timeout is 3 s; ignored otherwise while configured
+    for _ in range(3):
+        assert radar.expect_frame().attr == ATTR_ZONE_MAP
+    radar.wait_log(r"Radar did not acknowledge 0x0114")
+    sofa = next(f for f in radar.configure() if f.attr == ATTR_ZONE_MAP)
+    assert sofa.payload[5:] == bytes([1]) + zone_map(0, 3, 0x0C00)
 
 
 def test_radar_restart_detected(radar: FakeRadar) -> None:

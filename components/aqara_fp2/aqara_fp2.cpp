@@ -49,6 +49,9 @@ static constexpr uint8_t ATTRIBUTE_STEPS = 15;
 static constexpr uint8_t GRID_STEPS = 3;
 static constexpr uint8_t ZONE_ACTIVATION_LIST_SIZE = 32;
 
+// A changed zone is sent this long after its last change: the corners are set one by one.
+static constexpr uint32_t ZONE_SETTLE_MS = 1000;
+
 PROGMEM_STRING_TABLE(MountingPositionStrings, "unknown", "wall", "left corner", "right corner");
 PROGMEM_STRING_TABLE(SensitivityStrings, "unknown", "low", "medium", "high");
 
@@ -112,6 +115,9 @@ void FP2Component::setup() {
       zone.sensitivity = zone.sensitivity_select->restore(zone.sensitivity);
     }
   }
+#endif
+#ifdef USE_NUMBER
+  this->restore_zone_areas_();
 #endif
   this->last_rx_ms_ = millis();
   this->setup_ms_ = this->last_rx_ms_;
@@ -187,9 +193,49 @@ void FP2Component::start_configuration_() {
   if (this->target_binary_sensor_ != nullptr && this->location_reporting_active_) {
     this->target_binary_sensor_->publish_state(false);
   }
+#endif
   for (auto &zone : this->zones_) {
+    zone.changed = false;
+    zone.sending = true;
+    this->reset_zone_state_(zone);
+  }
+}
+
+// Sends the zones that changed since the configuration, as the stock firmware does when a zone is
+// edited: the zone steps of the configuration, without a radar reset.
+void FP2Component::start_zone_update_(uint32_t now) {
+  bool changed = false;
+  for (const auto &zone : this->zones_) {
+    changed |= zone.changed;
+  }
+  if (!changed || now - this->zones_changed_ms_ < ZONE_SETTLE_MS) {
+    return;
+  }
+  ESP_LOGD(TAG, "Sending changed zones");
+  for (auto &zone : this->zones_) {
+    zone.sending = zone.changed;
+    zone.changed = false;
+    if (zone.sending) {
+      this->reset_zone_state_(zone);
+    }
+  }
+  this->config_state_ = ConfigState::CONFIG_STATE_SENDING;
+  this->config_step_ = ATTRIBUTE_STEPS + GRID_STEPS;
+}
+
+// The state of a zone the radar just got: nobody seen yet, or unknown without an area.
+void FP2Component::reset_zone_state_(FP2Zone &zone) {
+#ifdef USE_BINARY_SENSOR
+  if (!zone.is_empty()) {
     PUBLISH_STATE(zone.presence, false);
     this->set_motion_(zone.motion, zone.motion_timer, false);
+    return;
+  }
+  zone.motion_timer.active = false;
+  for (auto *sens : {zone.presence, zone.motion}) {
+    if (sens != nullptr) {
+      sens->invalidate_state();
+    }
   }
 #endif
 }
@@ -282,6 +328,9 @@ bool FP2Component::build_config_command_(uint8_t step, FP2Command &cmd) const {
   if (step < 2 * zone_count) {
     const uint8_t index = step / 2;
     const FP2Zone &zone = this->zones_[index];
+    if (!zone.sending) {
+      return false;
+    }
     const uint8_t zone_id = index + 1;
     if (step % 2 == 0) {
       uint8_t content[1 + GRID_SIZE];
@@ -298,13 +347,18 @@ bool FP2Component::build_config_command_(uint8_t step, FP2Command &cmd) const {
   if (step == 0) {
     uint8_t activations[ZONE_ACTIVATION_LIST_SIZE] = {0};
     for (uint8_t zone_id = 1; zone_id <= zone_count; zone_id++) {
-      activations[zone_id] = zone_id;
+      if (!this->zones_[zone_id - 1].is_empty()) {
+        activations[zone_id] = zone_id;
+      }
     }
     fill_blob(cmd, AttrId::ATTR_ID_ZONE_ACTIVATION_LIST, activations, sizeof(activations));
     return true;
   }
   step -= 1;
 
+  if (!this->zones_[step].sending) {
+    return false;
+  }
   fill_uint16(cmd, AttrId::ATTR_ID_ZONE_CLOSE_AWAY_ENABLE, ((step + 1) << 8) | 1);
   return true;
 }
@@ -350,6 +404,9 @@ void FP2Component::process_commands_(uint32_t now) {
     return;
   }
 
+  if (this->config_state_ == ConfigState::CONFIG_STATE_DONE) {
+    this->start_zone_update_(now);
+  }
   if (this->config_state_ != ConfigState::CONFIG_STATE_SENDING) {
     return;
   }
@@ -493,6 +550,92 @@ void FP2Component::revert_sensitivity_(uint8_t zone_id, uint8_t rejected) {
   }
 #endif
 }
+
+// --- Zone areas -----------------------------------------------------------------------------
+
+bool FP2Zone::is_empty() const {
+  return std::all_of(this->grid.begin(), this->grid.end(), [](uint8_t cells) { return cells == 0; });
+}
+
+#ifdef USE_NUMBER
+bool ZoneArea::is_valid() const { return std::max({this->x1, this->y1, this->x2, this->y2}) <= GRID_CELLS; }
+
+GridMap ZoneArea::to_grid() const {
+  GridMap grid{};
+  if (std::min({this->x1, this->y1, this->x2, this->y2}) == 0) {
+    return grid;
+  }
+  uint16_t columns = 0;
+  for (uint8_t x = std::min(this->x1, this->x2); x <= std::max(this->x1, this->x2); x++) {
+    columns |= 1U << (16 - GRID_COL_OFFSET - x);  // bit 15 is column 0 of the map
+  }
+  for (uint8_t y = std::min(this->y1, this->y2); y <= std::max(this->y1, this->y2); y++) {
+    put_be16(&grid[(y - 1) * 2], columns);
+  }
+  return grid;
+}
+
+ZoneArea ZoneArea::from_grid(const GridMap &grid) {
+  ZoneArea area{};
+  for (uint8_t y = 1; y <= GRID_CELLS; y++) {
+    const uint16_t columns = encode_uint16(grid[(y - 1) * 2], grid[(y - 1) * 2 + 1]);
+    for (uint8_t x = 1; x <= GRID_CELLS; x++) {
+      if ((columns & (1U << (16 - GRID_COL_OFFSET - x))) == 0) {
+        continue;
+      }
+      area.x1 = area.x1 == 0 ? x : std::min(area.x1, x);
+      area.y1 = area.y1 == 0 ? y : area.y1;
+      area.x2 = std::max(area.x2, x);
+      area.y2 = y;
+    }
+  }
+  return area;
+}
+
+// A stored area replaces the configured grid.
+void FP2Component::restore_zone_areas_() {
+  for (auto &zone : this->zones_) {
+    const ZoneNumbers &numbers = zone.numbers;
+    if (numbers.x1 == nullptr) {
+      continue;
+    }
+    zone.area_pref = numbers.x1->make_entity_preference<ZoneArea>();
+    ZoneArea stored;
+    if (zone.area_pref.load(&stored) && stored.is_valid()) {
+      zone.area = stored;
+      zone.grid = stored.to_grid();
+    } else {
+      zone.area = ZoneArea::from_grid(zone.grid);
+    }
+    numbers.x1->publish_state(zone.area.x1);
+    numbers.y1->publish_state(zone.area.y1);
+    numbers.x2->publish_state(zone.area.x2);
+    numbers.y2->publish_state(zone.area.y2);
+  }
+}
+
+void FP2Component::update_zone_area(uint8_t zone) {
+  FP2Zone &target = this->zones_[zone];
+  auto cell = [](const number::Number *corner) { return static_cast<uint8_t>(std::lround(corner->state)); };
+  const ZoneArea area{cell(target.numbers.x1), cell(target.numbers.y1), cell(target.numbers.x2),
+                      cell(target.numbers.y2)};
+  if (area == target.area) {
+    return;
+  }
+  target.area = area;
+  target.area_pref.save(&area);
+  const GridMap grid = area.to_grid();
+  if (grid == target.grid) {
+    return;  // still incomplete
+  }
+  target.grid = grid;
+  // While waiting for a heartbeat it is sent with the configuration.
+  if (this->config_state_ != ConfigState::CONFIG_STATE_WAIT_HEARTBEAT) {
+    target.changed = true;
+    this->zones_changed_ms_ = App.get_loop_component_start_time();
+  }
+}
+#endif
 
 // --- Radar watchdog ------------------------------------------------------------------------
 
@@ -736,6 +879,9 @@ void FP2Component::handle_report_(AttrId attr_id) {
         return;
       }
       FP2Zone &zone = this->zones_[payload[3] - 1];
+      if (zone.is_empty()) {
+        return;
+      }
       const bool state = payload[4] != 0;
       if (attr_id == AttrId::ATTR_ID_DETECT_ZONE_MOTION) {
         this->set_motion_(zone.motion, zone.motion_timer, state);
@@ -940,6 +1086,12 @@ void FP2Component::dump_config() {
 #endif
 #ifdef USE_SELECT
     LOG_SELECT("    ", "Sensitivity", zone.sensitivity_select);
+#endif
+#ifdef USE_NUMBER
+    LOG_NUMBER("    ", "X1", zone.numbers.x1);
+    LOG_NUMBER("    ", "Y1", zone.numbers.y1);
+    LOG_NUMBER("    ", "X2", zone.numbers.x2);
+    LOG_NUMBER("    ", "Y2", zone.numbers.y2);
 #endif
   }
 #ifdef USE_BINARY_SENSOR

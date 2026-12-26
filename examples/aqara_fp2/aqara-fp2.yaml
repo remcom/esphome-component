@@ -89,6 +89,21 @@ aqara_fp2:
         . . . . . . . . . . . . . .
         . . . . . . . . . . . . . .
         . . . . . . . . . . . . . .
+    # Without a grid: drawn in Home Assistant with the numbers below
+    - sensitivity: medium
+
+number:
+  - platform: aqara_fp2
+    # Two opposite corners in grid cells: X 1-14 from the left, Y 1-14 from the top, 0 = no zone
+    zone_2:
+      x1:
+        name: Zone 2 X1
+      y1:
+        name: Zone 2 Y1
+      x2:
+        name: Zone 2 X2
+      y2:
+        name: Zone 2 Y2
 
 binary_sensor:
   - platform: aqara_fp2
@@ -101,6 +116,11 @@ binary_sensor:
         name: Zone 1 presence
       motion:
         name: Zone 1 motion
+    zone_2:
+      presence:
+        name: Zone 2 presence
+      motion:
+        name: Zone 2 motion
 
 event:
   - platform: aqara_fp2

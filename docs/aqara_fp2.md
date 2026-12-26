@@ -91,7 +91,7 @@ The pin numbers above are placeholders; use the ones of your FP2 board.
 | `interference_grid` | — | Grid of cells the radar ignores (fans, curtains, …) |
 | `exit_grid` | — | Grid of entrance/exit cells |
 | `edge_grid` | — | Grid marking the detection boundary |
-| `zones` | — | Up to 30 detection zones, each with `grid` and `sensitivity` (default `medium`). Zone entities go on the `binary_sensor` platform as `zone_1`, `zone_2`, … in the order of this list |
+| `zones` | — | Up to 30 detection zones, each with `grid` and `sensitivity` (default `medium`). Leave `grid` out for a zone that is drawn with [numbers](#zones-from-home-assistant). Zone entities go on the `binary_sensor` platform as `zone_1`, `zone_2`, … in the order of this list |
 | `target_update_interval` | `0ms` | Least time between two published positions of a target. The radar reports several times per second, which fills Home Assistant's history; `1s` is plenty for a map. `target_count`, `has_target` and a target that appears or disappears are never delayed |
 | `motion_timeout` | `30s` | Turn the `motion` binary sensors off when no movement event arrived for this long, see [Presence and motion](#presence-and-motion); `0s` keeps them on until leave or empty |
 | `radar_timeout` | `60s` | Mark the radar lost when it sends nothing for this long, see [Radar watchdog](#radar-watchdog); `0s` disables |
@@ -101,6 +101,47 @@ The pin numbers above are placeholders; use the ones of your FP2 board.
 
 A grid is 14 rows of 14 cells: `X` marks an active cell, `.` or `-` an inactive one; spaces are
 ignored. The 14×14 area maps to rows 0–13 and columns 2–15 of the radar's native 20×16 map.
+
+### Zones from Home Assistant
+
+With the `number` platform a zone can be moved and resized without a new firmware, like the zones of
+the `ld2450` component:
+
+```yaml
+aqara_fp2:
+  # ...
+  zones:
+    - sensitivity: medium   # no grid: drawn with the numbers
+
+number:
+  - platform: aqara_fp2
+    zone_1:                 # zone_1 … zone_30
+      x1:
+        name: Sofa X1
+      y1:
+        name: Sofa Y1
+      x2:
+        name: Sofa X2
+      y2:
+        name: Sofa Y2
+```
+
+(`x1`, `y1`) and (`x2`, `y2`) are two opposite corners of a rectangle, both included, in any order.
+They count **grid cells**, not millimetres as on the `ld2450`: X 1–14 from left to right and Y 1–14 from
+top to bottom, exactly as in a `grid`. A cell is about 0.5 m. How the target coordinates map to cells
+has not been confirmed for every mounting position, so find the cells by walking around and watching
+the zone's `presence`.
+
+- A corner value of `0` means no zone: its `presence` and `motion` are unknown.
+- The change is sent one second after the last number was set, without restarting the radar. The zone
+  then starts as not occupied until the radar reports otherwise.
+- The numbers are stored and from then on replace the zone's `grid`, also after a restart. A `grid` is
+  the starting point; next to numbers it has to be a rectangle. Use a `grid` without numbers for other
+  shapes.
+- The number of zones is fixed by `zones:`. Add a few without a `grid` to have spare ones.
+
+Changing a zone while the radar runs follows what the stock firmware does, but has been tested against
+a simulated radar only.
 
 ### Entities
 

@@ -26,6 +26,17 @@ button:
       - select.set:
           id: sofa_sensitivity
           option: high
+  - platform: template
+    name: Default zones
+    on_press:
+      - number.set: {id: sofa_x1, value: 3}
+      - number.set: {id: sofa_y1, value: 1}
+      - number.set: {id: sofa_x2, value: 5}
+      - number.set: {id: sofa_y2, value: 3}
+      - number.set: {id: desk_x1, value: 0}
+      - number.set: {id: desk_y1, value: 0}
+      - number.set: {id: desk_x2, value: 0}
+      - number.set: {id: desk_y2, value: 0}
 
 uart:
   id: uart_bus

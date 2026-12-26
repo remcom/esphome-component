@@ -110,6 +110,33 @@ def test_zone_count_limited(
         schema({"zones": [*zones, {"grid": EMPTY_GRID}]})
 
 
+@pytest.mark.parametrize(
+    ("cells", "area"),
+    [
+        ([], (0, 0, 0, 0)),
+        ([(0, 2), (0, 3), (1, 2), (1, 3)], (3, 1, 4, 2)),
+        ([(13, 13)], (14, 14, 14, 14)),
+        ([(0, 0), (1, 1)], None),
+    ],
+)
+def test_grid_to_area(
+    aqara_fp2: ModuleType,
+    cells: list[tuple[int, int]],
+    area: tuple[int, int, int, int] | None,
+) -> None:
+    grid = aqara_fp2.parse_ascii_grid(grid_with(*cells))
+    assert aqara_fp2.grid_to_area(grid) == area
+
+
+def test_zone_numbers_need_a_rectangle(aqara_fp2: ModuleType) -> None:
+    module = importlib.import_module("components.aqara_fp2.number")
+    grid = aqara_fp2.parse_ascii_grid(grid_with((0, 0), (1, 1)))
+    full_config = {"aqara_fp2": {"zones": [{"grid": grid}, {}]}}
+    _final_validate(module, full_config, {"zone_2": {}})
+    with pytest.raises(cv.Invalid, match="rectangle"):
+        _final_validate(module, full_config, {"zone_1": {}})
+
+
 def test_require_accel_for(aqara_fp2: ModuleType) -> None:
     """Accelerometer entities resolve the accelerometer ID; radar-only entries do not."""
     validate = aqara_fp2.require_accel_for("vibration")
@@ -129,10 +156,10 @@ def _final_validate(
 
 
 @pytest.mark.usefixtures("aqara_fp2")
-@pytest.mark.parametrize("platform", ["binary_sensor", "select"])
+@pytest.mark.parametrize("platform", ["binary_sensor", "number", "select"])
 def test_zone_entities_need_a_defined_zone(platform: str) -> None:
     module = importlib.import_module(f"components.aqara_fp2.{platform}")
-    full_config = {"aqara_fp2": {"zones": [{"grid": []}]}}
+    full_config = {"aqara_fp2": {"zones": [{}]}}
     _final_validate(module, full_config, {"zone_1": {}})
     with pytest.raises(cv.Invalid, match="zone_2"):
         _final_validate(module, full_config, {"zone_2": {}})

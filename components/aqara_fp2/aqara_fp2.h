@@ -21,6 +21,9 @@
 #ifdef USE_EVENT
 #include "esphome/components/event/event.h"
 #endif
+#ifdef USE_NUMBER
+#include "esphome/components/number/number.h"
+#endif
 #ifdef USE_SELECT
 #include "esphome/components/select/select.h"
 #endif
@@ -44,6 +47,10 @@ static constexpr uint8_t MAX_ZONES = 30;
 // Detection maps are 320-bit (20 rows x 16 columns) blobs.
 static constexpr uint8_t GRID_SIZE = 40;
 using GridMap = std::array<uint8_t, GRID_SIZE>;
+
+// Users draw a 14x14 area: rows 0-13 and columns 2-15 of the map (parse_ascii_grid() in __init__.py).
+static constexpr uint8_t GRID_CELLS = 14;
+static constexpr uint8_t GRID_COL_OFFSET = 2;
 
 // Largest attribute payload we send: zone map = attr id (2) + type (1) + length (2) + zone id (1) + grid.
 static constexpr uint8_t MAX_CMD_DATA = 6 + GRID_SIZE;
@@ -147,11 +154,41 @@ class SensitivitySelect : public select::Select, public Parented<FP2Component> {
 };
 #endif
 
+#ifdef USE_NUMBER
+// Corner cells of a rectangular zone, counted from 1 and in any order; a 0 means no zone. Stored as is.
+struct ZoneArea {
+  uint8_t x1;
+  uint8_t y1;
+  uint8_t x2;
+  uint8_t y2;
+
+  bool operator==(const ZoneArea &other) const = default;
+  bool is_valid() const;
+  GridMap to_grid() const;
+  /// Bounding box of the cells in a grid
+  static ZoneArea from_grid(const GridMap &grid);
+};
+
+struct ZoneNumbers {
+  number::Number *x1{nullptr};
+  number::Number *y1{nullptr};
+  number::Number *x2{nullptr};
+  number::Number *y2{nullptr};
+};
+#endif
+
 // A user-defined detection zone. Its radar zone id is its index + 1.
 struct FP2Zone {
   GridMap grid;
   uint8_t sensitivity;               // 1=low, 2=medium, 3=high
   uint8_t sensitivity_confirmed{0};  // last one the radar acknowledged, 0 = none yet
+  bool changed{false};               // the radar does not have the current grid yet
+  bool sending{false};               // part of the configuration being sent
+#ifdef USE_NUMBER
+  ZoneNumbers numbers{};
+  ZoneArea area{};
+  ESPPreferenceObject area_pref{};
+#endif
 #ifdef USE_SELECT
   SensitivitySelect *sensitivity_select{nullptr};
 #endif
@@ -160,6 +197,9 @@ struct FP2Zone {
   binary_sensor::BinarySensor *motion{nullptr};
   MotionTimer motion_timer{};
 #endif
+
+  /// A zone without cells is not activated on the radar
+  bool is_empty() const;
 };
 
 #ifdef USE_SENSOR
@@ -223,6 +263,13 @@ class FP2Component : public Component, public uart::UARTDevice {
     select->set_zone_id(zone + 1);
     this->zones_[zone].sensitivity_select = select;
   }
+#endif
+#ifdef USE_NUMBER
+  void set_zone_numbers(uint8_t zone, number::Number *x1, number::Number *y1, number::Number *x2, number::Number *y2) {
+    this->zones_[zone].numbers = {x1, y1, x2, y2};
+  }
+  /// Takes over the area of a zone (0-based) from its numbers
+  void update_zone_area(uint8_t zone);
 #endif
   void set_target_update_interval(uint32_t interval_ms) { this->target_interval_ms_ = interval_ms; }
   void set_radar_timeout(uint32_t timeout_ms) { this->radar_timeout_ms_ = timeout_ms; }
@@ -305,6 +352,8 @@ class FP2Component : public Component, public uart::UARTDevice {
 
   // Configuration, generated one step at a time.
   void start_configuration_();
+  void start_zone_update_(uint32_t now);
+  void reset_zone_state_(FP2Zone &zone);
   uint8_t config_step_count_() const;
   bool build_config_command_(uint8_t step, FP2Command &cmd) const;
 
@@ -315,6 +364,10 @@ class FP2Component : public Component, public uart::UARTDevice {
   /// Forgets the configuration, so it is sent again on the next heartbeat.
   void forget_radar_state_();
   void check_radar_restart_();
+
+#ifdef USE_NUMBER
+  void restore_zone_areas_();
+#endif
 
   // Frame decoding.
   void handle_incoming_byte_(uint8_t byte);
@@ -366,6 +419,7 @@ class FP2Component : public Component, public uart::UARTDevice {
 
   ConfigState config_state_{ConfigState::CONFIG_STATE_WAIT_HEARTBEAT};
   uint8_t config_step_{0};
+  uint32_t zones_changed_ms_{0};
   // Without a location_report switch, target locations are always reported.
   bool location_reporting_active_{true};
   // Last state the radar acknowledged; a failed write returns to it.

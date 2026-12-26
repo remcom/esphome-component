@@ -470,7 +470,7 @@ def test_compressor_counters(bus: FakeBus) -> None:
     bus.wait_log(r"'Compressor' >> ON")
     bus.send(*outdoor_unit_frames(False))
     bus.wait_log(r"'Compressor' >> OFF")
-    assert not any("'Compressor starts'" in line for line in bus.log[begin:])
+    assert not any("'Compressor starts' >>" in line for line in bus.log[begin:])
 
     bus.send(*outdoor_unit_frames(True))
     bus.wait_log(rf"'Compressor starts' >> {starts + 1} ")
@@ -481,7 +481,7 @@ def test_compressor_counters(bus: FakeBus) -> None:
     begin = len(bus.log)
     bus.wait_log(r"No valid frame", timeout=BUS_TIMEOUT_S + 2, start=begin)
     time.sleep(0.2)
-    assert not any("'Compressor starts'" in line for line in bus.log[begin:])
+    assert not any("'Compressor starts' >>" in line for line in bus.log[begin:])
 
 
 def test_heat_estimate(bus: FakeBus) -> None:

@@ -93,6 +93,27 @@ def parse_ascii_grid(value: object) -> list[int]:
     return list(grid)
 
 
+def grid_to_area(grid: list[int]) -> tuple[int, int, int, int] | None:
+    """Corners (x1, y1, x2, y2) of a rectangular grid, in cells from 1; None for another shape.
+
+    An empty grid is (0, 0, 0, 0): no zone.
+    """
+    cells = [
+        (col - GRID_COL_OFFSET + 1, row + 1)
+        for row in range(GRID_INPUT_ROWS)
+        for col in range(16)
+        if (grid[row * 2] << 8 | grid[row * 2 + 1]) & 1 << (15 - col)
+    ]
+    if not cells:
+        return (0, 0, 0, 0)
+    columns = [x for x, _ in cells]
+    rows = [y for _, y in cells]
+    x1, y1, x2, y2 = min(columns), min(rows), max(columns), max(rows)
+    if len(cells) != (x2 - x1 + 1) * (y2 - y1 + 1):
+        return None
+    return (x1, y1, x2, y2)
+
+
 def require_accel_for(*keys: str):
     """Platform validator: resolve the accelerometer ID when any of `keys` is configured.
 
@@ -115,7 +136,8 @@ def require_accel_for(*keys: str):
 ZONE_SCHEMA = cv.Schema(
     {
         cv.Optional(CONF_SENSITIVITY, default="medium"): cv.enum(SENSITIVITY_LEVELS),
-        cv.Required(CONF_GRID): parse_ascii_grid,
+        # Not needed for a zone that is drawn with the number platform
+        cv.Optional(CONF_GRID): parse_ascii_grid,
     }
 )
 
@@ -195,6 +217,18 @@ def _final_validate(config: ConfigType) -> None:
         stop_bits=1,
     )(config)
 
+    zone_numbers = {
+        key
+        for entry in fv.platform_entries(domain="number", platform=DOMAIN)
+        for key in entry
+    }
+    for index, zone in enumerate(config.get(CONF_ZONES, [])):
+        if CONF_GRID not in zone and zone_key(index) not in zone_numbers:
+            raise cv.Invalid(
+                f"A zone needs a '{CONF_GRID}', or {zone_key(index)} numbers on the number platform",
+                path=[CONF_ZONES, index],
+            )
+
 
 FINAL_VALIDATE_SCHEMA = _final_validate
 
@@ -206,7 +240,8 @@ async def to_code(config: ConfigType) -> None:
     if zones := config.get(CONF_ZONES):
         cg.add(var.init_zones(len(zones)))
         for zone in zones:
-            cg.add(var.add_zone(zone[CONF_GRID], zone[CONF_SENSITIVITY]))
+            grid = zone.get(CONF_GRID, [0] * GRID_SIZE)
+            cg.add(var.add_zone(grid, zone[CONF_SENSITIVITY]))
 
     # Not uart.new_uart_component(): it awaits before the zones above could be added
     await cg.register_component(var, config)

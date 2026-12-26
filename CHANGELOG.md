@@ -29,6 +29,7 @@ of each release are on [GitHub](https://github.com/remcom/esphome-component/rele
 
 ### Added
 
+- `aqara_fp2`: zones that can be drawn from Home Assistant with `x1`/`y1`/`x2`/`y2` numbers.
 - `aqara_fp2`: `target_update_interval`, sensitivity selects for the whole area and per zone, and detection of
   a radar that restarted by itself.
 - `grid_meter`: `frequency` input, `client_connected` and `data_valid` binary sensors.
