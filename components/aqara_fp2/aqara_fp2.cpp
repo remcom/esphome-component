@@ -32,7 +32,7 @@ static constexpr uint32_t RESET_PULSE_MS = 100;
 // The radar asks for its tilt once, about a second after it starts, and keeps the first answer; the
 // boot reset waits this long at most for the accelerometer's first reading.
 static constexpr uint32_t ACCEL_WAIT_MS = 5000;
-// The same question this long after the configuration started means that the radar restarted by itself.
+// The question for the tilt this long after the configuration started means that the radar restarted by itself.
 static constexpr uint32_t RESTART_DETECT_MS = 5000;
 // A frame takes about 1 ms at 890000 baud; a longer gap means bytes were lost.
 static constexpr uint32_t RX_BYTE_TIMEOUT_MS = 50;
@@ -656,8 +656,9 @@ void FP2Component::forget_radar_state_() {
   this->publish_unknown_states_();
 }
 
-// The radar asks for its mounting tilt only when it starts. Asked again while it is configured, it
-// restarted by itself, faster than the radar timeout, and lost its configuration.
+// The radar asks for its mounting tilt only when it starts (for its orientation every 36 s). Asked
+// again while it is configured, it restarted by itself, faster than the radar timeout, and lost its
+// configuration.
 void FP2Component::check_radar_restart_() {
   if (this->config_state_ != ConfigState::CONFIG_STATE_DONE ||
       App.get_loop_component_start_time() - this->configured_ms_ < RESTART_DETECT_MS) {
@@ -1024,7 +1025,6 @@ void FP2Component::handle_radar_query_(AttrId attr_id) {
       }
 #endif
       ESP_LOGD(TAG, "Radar asked for the orientation, answering %u", orientation);
-      this->check_radar_restart_();
       this->send_reply_(OpCode::OP_CODE_READ, attr_id, DataType::DATA_TYPE_UINT8, &orientation, 1);
       return;
     }

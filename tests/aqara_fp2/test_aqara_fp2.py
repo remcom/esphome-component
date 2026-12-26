@@ -574,7 +574,7 @@ def test_unacknowledged_zone_change_sent_again(radar: FakeRadar) -> None:
 def test_radar_restart_detected(radar: FakeRadar) -> None:
     """The radar asks for its tilt only when it starts: asked again, it lost its configuration."""
     radar.configure()
-    radar.send(OP_RESPONSE, ATTR_DEVICE_DIRECTION.to_bytes(2, "big"))
+    radar.send(OP_RESPONSE, ATTR_ANGLE_SENSOR_DATA.to_bytes(2, "big"))
     assert radar.expect_frame().op == OP_READ
     # Right after the configuration started it is the question of the same start.
     assert not any("The radar restarted" in line for line in radar.log)
@@ -583,7 +583,13 @@ def test_radar_restart_detected(radar: FakeRadar) -> None:
         radar.heartbeat()
     radar.expect_silence(0.2)
 
+    # It asks for its orientation every 36 s, also without a restart.
     radar.send(OP_RESPONSE, ATTR_DEVICE_DIRECTION.to_bytes(2, "big"))
+    assert radar.expect_frame().op == OP_READ
+    radar.expect_silence(0.3)
+    assert not any("The radar restarted" in line for line in radar.log)
+
+    radar.send(OP_RESPONSE, ATTR_ANGLE_SENSOR_DATA.to_bytes(2, "big"))
     assert radar.expect_frame().op == OP_READ
     radar.wait_log(r"The radar restarted")
     radar.wait_log(r"'Presence' >> UNKNOWN")
