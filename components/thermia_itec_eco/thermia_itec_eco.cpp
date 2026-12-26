@@ -110,6 +110,9 @@ static constexpr float PUMP_STOPPED = 5.0f;            // %
 static constexpr float WATER_HEAT_CAPACITY = 1160.0f;  // W per m³/h per K
 static constexpr float MIN_COP_POWER = 100.0f;         // W, below this the compressor is not running steadily
 static constexpr float MAX_COP = 10.0f;                // implausible above
+// A COP over less electricity than this says nothing.
+static constexpr uint32_t MIN_COP_WH = 100;
+static constexpr uint32_t ENERGY_SAVE_MS = 3600000;
 #endif
 #ifdef USE_THERMIA_ITEC_ECO_ROOM_SENSOR
 // The display polls the room sensor about every 4 s; without a reply for this long it is not active.
@@ -152,6 +155,27 @@ void RoomSetpointNumber::control(float value) { this->parent_->request_room_setp
 void HotWaterTopUpButton::press_action() { this->parent_->request_hot_water_top_up(); }
 #endif
 
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+climate::ClimateTraits HeatPumpClimate::traits() {
+  auto traits = climate::ClimateTraits();
+  traits.add_feature_flags(climate::CLIMATE_SUPPORTS_CURRENT_TEMPERATURE | climate::CLIMATE_SUPPORTS_ACTION);
+  // The operating mode can only be changed on the display
+  traits.set_supported_modes({climate::CLIMATE_MODE_HEAT});
+  traits.set_visual_min_temperature(MIN_ROOM_SETPOINT);
+  traits.set_visual_max_temperature(MAX_ROOM_SETPOINT);
+  traits.set_visual_target_temperature_step(1.0f);
+  traits.set_visual_current_temperature_step(0.1f);
+  return traits;
+}
+
+void HeatPumpClimate::control(const climate::ClimateCall &call) {
+  if (const auto &setpoint = call.get_target_temperature())
+    this->parent_->request_room_setpoint(*setpoint);
+  // Also when nothing changed, so a refused setpoint does not stay on the screen
+  this->publish_state();
+}
+#endif
+
 #ifdef USE_SWITCH
 void RoomSensorSwitch::write_state(bool state) {
   this->parent_->set_room_sensor_enabled(state);
@@ -175,7 +199,22 @@ void ThermiaItecEco::setup() {
   }
 #endif
 #ifdef USE_THERMIA_ITEC_ECO_HEAT_ESTIMATE
+  if (this->has_energy_()) {
+    this->energy_pref_ = global_preferences->make_preference<Energy>(fnv1_hash("thermia_itec_eco_energy"), true);
+    if (!this->energy_pref_.load(&this->energy_))
+      this->energy_ = {};
+    this->publish_energy_();
+  }
   this->set_interval(this->heat_interval_ms_ / HEAT_SAMPLES, [this]() { this->sample_heat_(); });
+#endif
+
+#ifdef USE_THERMIA_ITEC_ECO_SHORT_CYCLING
+  this->publish_binary_sensor_(BINARY_SENSOR_TYPE_SHORT_CYCLING, false);
+  this->set_interval(1000, [this]() { this->check_short_cycling_(); });
+#endif
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+  this->climate_->mode = climate::CLIMATE_MODE_HEAT;
+  this->update_climate_();
 #endif
 
 #ifdef USE_THERMIA_ITEC_ECO_ROOM_SENSOR
@@ -476,11 +515,26 @@ void ThermiaItecEco::handle_read_(uint8_t slave, const RegisterBlock &block) {
       if (block.get(REG_UNIT_STATUS, value))
         this->publish_binary_sensor_(BINARY_SENSOR_TYPE_DEFROST, (value & UNIT_STATUS_DEFROST) != 0);
 #endif
+#ifdef USE_THERMIA_ITEC_ECO_SHORT_CYCLING
+      if (block.get(REG_UNIT_STATE, value))
+        this->count_start_((value & UNIT_STATE_COMPRESSOR) != 0);
+#endif
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+      block.get(REG_UNIT_STATE, this->climate_unit_state_);
+      block.get(REG_UNIT_STATUS, this->climate_unit_status_);
+      this->update_climate_();
+#endif
       break;
 
     case SLAVE_ROOM_SENSOR:
 #ifdef USE_SENSOR
       tenths(REG_ROOM_TEMPERATURE, SENSOR_TYPE_ROOM_TEMPERATURE);
+#endif
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+      if (block.get(REG_ROOM_TEMPERATURE, value)) {
+        this->climate_temperature_ = static_cast<int16_t>(value) / 10.0f;
+        this->update_climate_();
+      }
 #endif
       break;
 
@@ -517,6 +571,11 @@ void ThermiaItecEco::handle_write_(uint8_t slave, const RegisterBlock &block) {
       if (block.get(REG_CIRCULATION_PUMP_SPEED, value))
         this->pump_speed_ = value;
 #endif
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+      block.get(REG_OUTPUTS, this->climate_outputs_);
+      block.get(REG_OUTPUTS_2, this->climate_outputs_2_);
+      this->update_climate_();
+#endif
       break;
 
     case SLAVE_OUTDOOR_UNIT:
@@ -526,6 +585,10 @@ void ThermiaItecEco::handle_write_(uint8_t slave, const RegisterBlock &block) {
 #endif
       if (block.get(REG_MODE_REQUEST, value))
         this->publish_operating_mode_(value);
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+      if (block.get(REG_MODE_REQUEST, this->climate_mode_))
+        this->update_climate_();
+#endif
       break;
 
     case SLAVE_ROOM_SENSOR:
@@ -603,10 +666,22 @@ void ThermiaItecEco::invalidate_entities_() {
 #endif
 #ifdef USE_BINARY_SENSOR
   for (size_t i = 0; i < BINARY_SENSOR_TYPE_COUNT; i++) {
-    // Known without the bus: see check_room_sensor_()
-    if (i != BINARY_SENSOR_TYPE_ROOM_SENSOR_ACTIVE && this->binary_sensors_[i] != nullptr)
+    // Known without the bus: see check_room_sensor_() and check_short_cycling_()
+    if (i != BINARY_SENSOR_TYPE_ROOM_SENSOR_ACTIVE && i != BINARY_SENSOR_TYPE_SHORT_CYCLING &&
+        this->binary_sensors_[i] != nullptr)
       this->binary_sensors_[i]->invalidate_state();
   }
+#endif
+#ifdef USE_THERMIA_ITEC_ECO_SHORT_CYCLING
+  this->cycle_running_.reset();
+#endif
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+  this->climate_temperature_ = NAN;
+  this->climate_unit_state_ = 0;
+  this->climate_unit_status_ = 0;
+  this->climate_outputs_ = 0;
+  this->climate_outputs_2_ = 0;
+  this->update_climate_();
 #endif
 #ifdef USE_TEXT_SENSOR
   // Text sensors have no unknown state; 0 is not a mode, so this publishes "Unknown"
@@ -626,11 +701,9 @@ void ThermiaItecEco::publish_sensor_(SensorType type, float value) {
 }
 
 bool ThermiaItecEco::has_counters_() const {
-  for (size_t i = SENSOR_TYPE_FIRST_COUNTER; i < SENSOR_TYPE_COUNT; i++) {
-    if (this->sensors_[i] != nullptr)
-      return true;
-  }
-  return false;
+  return this->sensors_[SENSOR_TYPE_COMPRESSOR_RUN_TIME] != nullptr ||
+         this->sensors_[SENSOR_TYPE_COMPRESSOR_STARTS] != nullptr ||
+         this->sensors_[SENSOR_TYPE_DEFROST_COUNT] != nullptr;
 }
 
 void ThermiaItecEco::on_compressor_state_(bool running) {
@@ -683,6 +756,10 @@ void ThermiaItecEco::on_shutdown() {
   if (this->has_counters_() && this->counters_.compressor_run_s != this->saved_run_s_)
     this->save_counters_();
 #endif
+#ifdef USE_THERMIA_ITEC_ECO_HEAT_ESTIMATE
+  if (this->energy_unsaved_)
+    this->save_energy_();
+#endif
 }
 
 #ifdef USE_THERMIA_ITEC_ECO_HEAT_ESTIMATE
@@ -703,6 +780,8 @@ void ThermiaItecEco::sample_heat_() {
       this->cop_heat_sum_ += heat;
       this->cop_power_sum_ += power;
     }
+    if (this->has_energy_())
+      this->add_energy_(heat, power);
   }
   if (++this->heat_ticks_ < HEAT_SAMPLES)
     return;
@@ -714,6 +793,92 @@ void ThermiaItecEco::sample_heat_() {
   const float cop = this->cop_power_sum_ > 0.0f ? this->cop_heat_sum_ / this->cop_power_sum_ : NAN;
   this->publish_sensor_(SENSOR_TYPE_COP, cop > 0.0f && cop < MAX_COP ? cop : NAN);
   this->reset_heat_samples_();
+  if (this->has_energy_()) {
+    this->check_cop_periods_();
+    this->publish_energy_();
+    if (this->energy_unsaved_ && millis() - this->energy_saved_ms_ >= ENERGY_SAVE_MS)
+      this->save_energy_();
+  }
+}
+
+bool ThermiaItecEco::has_energy_() const {
+  return this->sensors_[SENSOR_TYPE_HEAT_ENERGY] != nullptr || this->sensors_[SENSOR_TYPE_COP_DAY] != nullptr ||
+         this->sensors_[SENSOR_TYPE_COP_SEASON] != nullptr;
+}
+
+// Moves the whole units from `rest` to the return value.
+static uint32_t take_whole(float &rest) {
+  const auto whole = static_cast<uint32_t>(rest);
+  rest -= whole;
+  return whole;
+}
+
+// One sample of heat output and electrical power (NaN when not known), in W.
+void ThermiaItecEco::add_energy_(float heat, float power) {
+  const float hours = this->heat_interval_ms_ / HEAT_SAMPLES / 3600000.0f;
+  this->heat_rest_ += heat * hours;
+  if (const uint32_t heat_wh = take_whole(this->heat_rest_); heat_wh > 0) {
+    this->energy_.heat_wh += heat_wh;
+    this->energy_unsaved_ = true;
+  }
+  if (std::isnan(power))
+    return;
+  // All electricity counts, also standby, defrosts and hot water
+  this->cop_heat_rest_ += heat * hours;
+  this->cop_power_rest_ += std::max(0.0f, power) * hours;
+  const uint32_t heat_wh = take_whole(this->cop_heat_rest_);
+  const uint32_t power_wh = take_whole(this->cop_power_rest_);
+  if (heat_wh == 0 && power_wh == 0)
+    return;
+  for (CopPeriod *period : {&this->energy_.day, &this->energy_.season}) {
+    period->heat_wh += heat_wh;
+    period->power_wh += power_wh;
+  }
+  this->energy_unsaved_ = true;
+}
+
+// Starts a new day or season.
+void ThermiaItecEco::check_cop_periods_() {
+#ifdef USE_THERMIA_ITEC_ECO_TIME
+  if (this->clock_ == nullptr)
+    return;
+  const ESPTime now = this->clock_->now();
+  if (!now.is_valid())
+    return;
+  const uint16_t date = now.month * 100 + now.day_of_month;
+  const uint32_t day = now.year * 10000 + date;
+  const uint32_t season = date >= this->season_month_ * 100 + this->season_day_ ? now.year : now.year - 1;
+  bool changed = false;
+  auto check = [&changed](CopPeriod &period, uint32_t key) {
+    if (period.key == key)
+      return;
+    // What was added up before the first valid time belongs to this period
+    period = period.key == 0 ? CopPeriod{key, period.heat_wh, period.power_wh} : CopPeriod{key, 0, 0};
+    changed = true;
+  };
+  check(this->energy_.day, day);
+  check(this->energy_.season, season);
+  if (changed)
+    this->save_energy_();
+#endif
+}
+
+void ThermiaItecEco::save_energy_() {
+  this->energy_unsaved_ = false;
+  this->energy_saved_ms_ = millis();
+  if (!this->energy_pref_.save(&this->energy_))
+    ESP_LOGW(TAG, "Could not store the heat energy");
+}
+
+void ThermiaItecEco::publish_energy_() {
+  auto cop = [](const CopPeriod &period) {
+    return period.power_wh >= MIN_COP_WH ? static_cast<float>(period.heat_wh) / static_cast<float>(period.power_wh)
+                                         : NAN;
+  };
+  this->publish_sensor_(SENSOR_TYPE_HEAT_ENERGY, static_cast<float>(this->energy_.heat_wh / 100) / 10.0f);
+  // Two decimals: a longer value would be published at every update
+  this->publish_sensor_(SENSOR_TYPE_COP_DAY, std::round(cop(this->energy_.day) * 100.0f) / 100.0f);
+  this->publish_sensor_(SENSOR_TYPE_COP_SEASON, std::round(cop(this->energy_.season) * 100.0f) / 100.0f);
 }
 
 void ThermiaItecEco::reset_heat_samples_() {
@@ -730,6 +895,68 @@ void ThermiaItecEco::reset_heat_samples_() {
 void ThermiaItecEco::publish_binary_sensor_(BinarySensorType type, bool state) {
   if (this->binary_sensors_[type] != nullptr)
     this->binary_sensors_[type]->publish_state(state);
+}
+#endif
+
+#ifdef USE_THERMIA_ITEC_ECO_SHORT_CYCLING
+void ThermiaItecEco::count_start_(bool running) {
+  // As for the counters: the state after a boot or a lost bus is no start
+  const bool started = running && this->cycle_running_.has_value() && !*this->cycle_running_;
+  this->cycle_running_ = running;
+  if (!started)
+    return;
+  const uint8_t size = this->short_cycling_starts_ + 1;
+  this->start_times_[this->next_start_] = millis();
+  this->next_start_ = (this->next_start_ + 1) % size;
+  this->start_count_ = std::min<uint8_t>(this->start_count_ + 1, size);
+  this->check_short_cycling_();
+}
+
+void ThermiaItecEco::check_short_cycling_() {
+  // Drop the starts that left the window, oldest first
+  const uint8_t size = this->short_cycling_starts_ + 1;
+  while (this->start_count_ > 0) {
+    const uint8_t oldest = (this->next_start_ + size - this->start_count_) % size;
+    if (millis() - this->start_times_[oldest] < this->short_cycling_window_ms_)
+      break;
+    this->start_count_--;
+  }
+  this->publish_binary_sensor_(BINARY_SENSOR_TYPE_SHORT_CYCLING, this->start_count_ > this->short_cycling_starts_);
+}
+#endif
+
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+// What the heat pump does for the room: idle while it makes hot water.
+climate::ClimateAction ThermiaItecEco::climate_action_() const {
+  if ((this->climate_unit_status_ & UNIT_STATUS_DEFROST) != 0)
+    return climate::CLIMATE_ACTION_DEFROSTING;
+  if ((this->climate_outputs_ & OUTPUT_HOT_WATER_VALVE) != 0)
+    return climate::CLIMATE_ACTION_IDLE;
+  if ((this->climate_unit_state_ & UNIT_STATE_COMPRESSOR) != 0) {
+    if (this->climate_mode_ == MODE_COOLING)
+      return climate::CLIMATE_ACTION_COOLING;
+    if (this->climate_mode_ != MODE_HOT_WATER)
+      return climate::CLIMATE_ACTION_HEATING;
+  }
+  const bool heater = (this->climate_outputs_ & (OUTPUT_IMMERSION_HEATER_1 | OUTPUT_EXTERNAL_AUX_HEATER)) != 0 ||
+                      (this->climate_outputs_2_ & OUTPUT_2_IMMERSION_HEATER_2) != 0;
+  return heater ? climate::CLIMATE_ACTION_HEATING : climate::CLIMATE_ACTION_IDLE;
+}
+
+void ThermiaItecEco::update_climate_() {
+  const uint16_t setpoint = this->pending_setpoint_ != 0 ? this->pending_setpoint_ : this->controller_setpoint_;
+  const float target = setpoint != 0 ? setpoint : NAN;
+  const climate::ClimateAction action = this->climate_action_();
+  auto same = [](float a, float b) { return a == b || (std::isnan(a) && std::isnan(b)); };
+  HeatPumpClimate *clim = this->climate_;
+  if (this->climate_published_ && same(clim->target_temperature, target) &&
+      same(clim->current_temperature, this->climate_temperature_) && clim->action == action)
+    return;
+  this->climate_published_ = true;
+  clim->target_temperature = target;
+  clim->current_temperature = this->climate_temperature_;
+  clim->action = action;
+  clim->publish_state();
 }
 #endif
 
@@ -773,6 +1000,9 @@ void ThermiaItecEco::publish_room_setpoint_(uint16_t setpoint) {
       (!this->room_setpoint_number_->has_state() || this->room_setpoint_number_->state != setpoint))
     this->room_setpoint_number_->publish_state(setpoint);
 #endif
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+  this->update_climate_();
+#endif
 #endif
 }
 
@@ -810,6 +1040,13 @@ void ThermiaItecEco::dump_config() {
 #ifdef USE_TEXT_SENSOR
   LOG_TEXT_SENSOR("  ", "Operating mode", this->operating_mode_text_sensor_);
 #endif
+#ifdef USE_THERMIA_ITEC_ECO_SHORT_CYCLING
+  ESP_LOGCONFIG(TAG, "  Short cycling: more than %u starts in %" PRIu32 " s", this->short_cycling_starts_,
+                this->short_cycling_window_ms_ / 1000);
+#endif
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+  LOG_CLIMATE("  ", "Climate", this->climate_);
+#endif
 }
 
 #ifdef USE_THERMIA_ITEC_ECO_ROOM_SENSOR
@@ -818,7 +1055,7 @@ void ThermiaItecEco::set_room_sensor_enabled(bool enabled) {
     return;
   this->room_sensor_enabled_ = enabled;
   if (!enabled) {
-    this->pending_setpoint_ = 0;
+    this->drop_setpoint_request_();
     this->pending_top_up_ = false;
     this->reply_due_ = false;
   }
@@ -846,6 +1083,9 @@ void ThermiaItecEco::show_controller_setpoint_() {
 #ifdef USE_NUMBER
   if (this->room_setpoint_number_ != nullptr && this->controller_setpoint_ != 0)
     this->room_setpoint_number_->publish_state(this->controller_setpoint_);
+#endif
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+  this->update_climate_();
 #endif
 }
 
@@ -909,6 +1149,9 @@ void ThermiaItecEco::request_room_setpoint(float setpoint) {
   if (this->room_setpoint_number_ != nullptr)
     this->room_setpoint_number_->publish_state(value);
 #endif
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+  this->update_climate_();
+#endif
 }
 
 void ThermiaItecEco::request_hot_water_top_up() {
@@ -964,6 +1207,10 @@ void ThermiaItecEco::send_room_sensor_reply_() {
 #ifdef USE_SENSOR
   this->publish_sensor_(SENSOR_TYPE_ROOM_TEMPERATURE, raw_temperature / 10.0f);
 #endif
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+  this->climate_temperature_ = raw_temperature / 10.0f;
+  this->update_climate_();
+#endif
 }
 
 void ThermiaItecEco::on_room_sensor_peer_() {
@@ -971,8 +1218,8 @@ void ThermiaItecEco::on_room_sensor_peer_() {
     return;
   this->peer_detected_ = true;
   this->reply_due_ = false;
-  this->pending_setpoint_ = 0;
   this->pending_top_up_ = false;
+  this->drop_setpoint_request_();
   ESP_LOGW(TAG, "Another room sensor answers on the bus: room sensor emulation stays off");
   this->update_warning_();
 }

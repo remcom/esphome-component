@@ -12,8 +12,9 @@ Run:    pytest tests/thermia_itec_eco/test_thermia_itec_eco.py \
 """
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 import contextlib
+from datetime import UTC, datetime
 import os
 from pathlib import Path
 import re
@@ -23,7 +24,7 @@ import threading
 import time
 import tty
 
-from aioesphomeapi import APIClient
+from aioesphomeapi import APIClient, ClimateAction
 import pytest
 
 PTY_LINK = Path("/tmp/thermia-itec-eco-bus")
@@ -505,6 +506,140 @@ def test_heat_estimate(bus: FakeBus) -> None:
     run(defrost=True)
     bus.wait_log(r"'Heat output' >> 0 ", start=begin)
     bus.wait_log(r"'COP' >> nan", start=begin)
+
+
+def test_heat_energy_and_cop_per_period(bus: FakeBus) -> None:
+    """3 m³/h x 30 K is 104.4 kW of heat, here from 100 kW of electricity."""
+
+    def set_date(year: int, month: int, day: int) -> None:
+        noon = datetime(year, month, day, 12, tzinfo=UTC)
+        api("number", "Clock", noon.timestamp())
+
+    unit = [0] * 22
+    unit[0], unit[1], unit[20] = 300, 600, 0x01
+    frames = (
+        fc23_request(0x02, 0xA7F8, 15, 0xA80C, [0x40, 0, 0, 100, 0, 0, 0]),
+        read_reply(0x02, 0x17, [35, 0, 0, 52, 45, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0]),
+        with_crc(bytes([0x1E, 0x04]) + words(0, 22)),
+        read_reply(0x1E, 0x04, unit),
+    )
+
+    def run(seconds: int) -> None:
+        for _ in range(seconds):
+            bus.send(*frames)
+            time.sleep(0.9)
+
+    # Host preferences persist between runs
+    energy = float(bus.wait_log(r"'Heat energy' >> ([\d.]+)").group(1))
+    set_date(2030, 3, 10)
+    api("button", "High power use")
+    run(4)
+    start = len(bus.log)
+    run(9)
+    bus.wait_log(r"'COP today' >> 1\.0", start=start)
+    bus.wait_log(r"'COP this season' >> 1\.0")
+    match = [re.search(r"'Heat energy' >> ([\d.]+)", line) for line in bus.log]
+    assert max(float(m.group(1)) for m in match if m) >= energy + 0.1
+
+    # A new day in the same season
+    start = len(bus.log)
+    set_date(2030, 3, 11)
+    run(4)
+    bus.wait_log(r"'COP today' >> nan", start=start)
+    assert not any("'COP this season' >> nan" in line for line in bus.log[start:])
+    # The season starts on July 1
+    start = len(bus.log)
+    set_date(2030, 7, 1)
+    run(4)
+    bus.wait_log(r"'COP this season' >> nan", start=start)
+
+
+def test_short_cycling(bus: FakeBus) -> None:
+    """More than max_starts (2) starts in the window (5 s)."""
+    bus.wait_log(r"'Short cycling' >> OFF")
+    bus.send(*outdoor_unit_frames(True))  # no start: it may have been running for hours
+    for _ in range(2):
+        bus.send(*outdoor_unit_frames(False), *outdoor_unit_frames(True))
+    time.sleep(0.5)
+    assert not any("'Short cycling' >> ON" in line for line in bus.log)
+    bus.send(*outdoor_unit_frames(False), *outdoor_unit_frames(True))
+    bus.wait_log(r"'Short cycling' >> ON")
+    start = len(bus.log)
+    # Off when the starts are long ago, also without data from the bus
+    bus.wait_log(r"'Short cycling' >> OFF", timeout=8, start=start)
+
+
+def climate_states(bus: FakeBus, actions: Callable[[Callable], None]) -> list:
+    """Runs `actions` with a function to set the setpoint; returns the states of the climate."""
+    states = []
+
+    async def run() -> None:
+        client = APIClient("127.0.0.1", API_PORT, None)
+        await client.connect(login=True)
+        try:
+            entities, _ = await client.list_entities_services()
+            key = next(e.key for e in entities if e.name == "Heat pump")
+            client.subscribe_states(
+                lambda state: states.append(state) if state.key == key else None
+            )
+            loop = asyncio.get_running_loop()
+
+            def set_target(value: float) -> None:
+                loop.call_soon_threadsafe(
+                    lambda: client.climate_command(key, target_temperature=value)
+                )
+                time.sleep(0.3)
+
+            await asyncio.to_thread(actions, set_target)
+            await asyncio.sleep(0.3)
+        finally:
+            await client.disconnect()
+
+    asyncio.run(run())
+    return states
+
+
+def test_climate(emulating: FakeBus) -> None:
+    bus = emulating
+    outputs = fc23_request(0x02, 0xA7F8, 15, 0xA80C, [0x01, 0, 0, 50, 0, 0, 0])
+    requested = []
+
+    def actions(set_target: Callable[[float], None]) -> None:
+        bus.poll_room_sensor(setpoint=20)
+        bus.send(fc16_request(0x1E, 0, [1, 345, 0, 0, 1, 0, 0, 1, 1]))
+        bus.send(*outdoor_unit_frames(True))
+        time.sleep(0.2)
+        bus.send(outputs)  # the valve turns to hot water
+        time.sleep(0.2)
+        bus.send(*outdoor_unit_frames(True, defrost=True))
+        set_target(22)
+        requested.append(parse_reply(bus.poll_room_sensor(setpoint=20))[1])
+        bus.poll_room_sensor(setpoint=22)
+
+    states = climate_states(bus, actions)
+    assert requested == [22]
+    assert states[-1].current_temperature == pytest.approx(21.5)
+    assert states[-1].target_temperature == 22
+    seen = [state.action for state in states]
+    order = [
+        ClimateAction.IDLE,
+        ClimateAction.HEATING,
+        ClimateAction.IDLE,
+        ClimateAction.DEFROSTING,
+    ]
+    assert [a for i, a in enumerate(seen) if i == 0 or a != seen[i - 1]] == order
+
+
+def test_climate_shows_refused_setpoint(bus: FakeBus) -> None:
+    """Without the emulation there is no way to ask for another setpoint."""
+
+    def actions(set_target: Callable[[float], None]) -> None:
+        bus.poll_room_sensor(setpoint=20)
+        set_target(25)
+
+    states = climate_states(bus, actions)
+    bus.wait_log(r"Room setpoint 25 °C not requested")
+    assert states[-1].target_temperature == 20
 
 
 def test_requests_need_a_room_temperature(emulating: FakeBus) -> None:

@@ -14,6 +14,12 @@
 #ifdef USE_TEXT_SENSOR
 #include "esphome/components/text_sensor/text_sensor.h"
 #endif
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+#include "esphome/components/climate/climate.h"
+#endif
+#ifdef USE_THERMIA_ITEC_ECO_TIME
+#include "esphome/components/time/real_time_clock.h"
+#endif
 #ifdef USE_THERMIA_ITEC_ECO_ROOM_SENSOR
 #ifdef USE_NUMBER
 #include "esphome/components/number/number.h"
@@ -78,6 +84,10 @@ enum SensorType : uint8_t {
   SENSOR_TYPE_COMPRESSOR_RUN_TIME = SENSOR_TYPE_FIRST_COUNTER,
   SENSOR_TYPE_COMPRESSOR_STARTS,
   SENSOR_TYPE_DEFROST_COUNT,
+  // Added up here from the heat estimate
+  SENSOR_TYPE_HEAT_ENERGY,
+  SENSOR_TYPE_COP_DAY,
+  SENSOR_TYPE_COP_SEASON,
   SENSOR_TYPE_COUNT,
 };
 
@@ -95,6 +105,8 @@ enum BinarySensorType : uint8_t {
   BINARY_SENSOR_TYPE_HIGH_POWER,
   // Not from the bus: the emulated room sensor answers the display's polls
   BINARY_SENSOR_TYPE_ROOM_SENSOR_ACTIVE,
+  // Counted here
+  BINARY_SENSOR_TYPE_SHORT_CYCLING,
   BINARY_SENSOR_TYPE_COUNT,
 };
 
@@ -117,7 +129,38 @@ struct Counters {
 };
 #endif
 
+#ifdef USE_THERMIA_ITEC_ECO_HEAT_ESTIMATE
+// Heat and the electricity it took over one period, for its COP.
+struct CopPeriod {
+  uint32_t key;  // which day or season; 0 = not known yet
+  uint32_t heat_wh;
+  uint32_t power_wh;
+};
+
+// Added up since the first boot; stored in flash.
+struct Energy {
+  uint32_t heat_wh;
+  CopPeriod day;
+  CopPeriod season;
+};
+#endif
+
+#ifdef USE_THERMIA_ITEC_ECO_SHORT_CYCLING
+static constexpr size_t MAX_SHORT_CYCLING_STARTS = 20;
+#endif
+
 class ThermiaItecEco;
+
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+// Room temperature, setpoint and what the heat pump does for the room, in one entity.
+class HeatPumpClimate : public climate::Climate, public Parented<ThermiaItecEco> {
+ public:
+  climate::ClimateTraits traits() override;
+
+ protected:
+  void control(const climate::ClimateCall &call) override;
+};
+#endif
 
 #ifdef USE_THERMIA_ITEC_ECO_ROOM_SENSOR
 #ifdef USE_NUMBER
@@ -165,6 +208,23 @@ class ThermiaItecEco : public Component, public uart::UARTDevice {
   }
   /// Electrical power of the heat pump in W, for the COP
   void set_power_input(sensor::Sensor *power) { this->power_input_ = power; }
+#endif
+#ifdef USE_THERMIA_ITEC_ECO_TIME
+  /// A new season starts on this day; needed for the COP per day and season
+  void set_cop_clock(time::RealTimeClock *clock, uint8_t season_month, uint8_t season_day) {
+    this->clock_ = clock;
+    this->season_month_ = season_month;
+    this->season_day_ = season_day;
+  }
+#endif
+#ifdef USE_THERMIA_ITEC_ECO_SHORT_CYCLING
+  void set_short_cycling(uint8_t max_starts, uint32_t window_ms) {
+    this->short_cycling_starts_ = max_starts;
+    this->short_cycling_window_ms_ = window_ms;
+  }
+#endif
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+  void set_climate(HeatPumpClimate *clim) { this->climate_ = clim; }
 #endif
 #ifdef USE_BINARY_SENSOR
   void set_binary_sensor(BinarySensorType type, binary_sensor::BinarySensor *sens) {
@@ -223,6 +283,19 @@ class ThermiaItecEco : public Component, public uart::UARTDevice {
 #ifdef USE_THERMIA_ITEC_ECO_HEAT_ESTIMATE
   void sample_heat_();
   void reset_heat_samples_();
+  bool has_energy_() const;
+  void add_energy_(float heat, float power);
+  void check_cop_periods_();
+  void save_energy_();
+  void publish_energy_();
+#endif
+#ifdef USE_THERMIA_ITEC_ECO_SHORT_CYCLING
+  void count_start_(bool running);
+  void check_short_cycling_();
+#endif
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+  climate::ClimateAction climate_action_() const;
+  void update_climate_();
 #endif
 #ifdef USE_SENSOR
   void publish_sensor_(SensorType type, float value);
@@ -300,6 +373,39 @@ class ThermiaItecEco : public Component, public uart::UARTDevice {
   float heat_sum_{0.0f};
   float cop_heat_sum_{0.0f};
   float cop_power_sum_{0.0f};
+  // Added up over days and years; the rests are what is not a whole Wh yet
+  Energy energy_{};
+  ESPPreferenceObject energy_pref_;
+  float heat_rest_{0.0f};
+  float cop_heat_rest_{0.0f};
+  float cop_power_rest_{0.0f};
+  uint32_t energy_saved_ms_{0};
+  bool energy_unsaved_{false};
+#endif
+#ifdef USE_THERMIA_ITEC_ECO_TIME
+  time::RealTimeClock *clock_{nullptr};
+  uint8_t season_month_{1};
+  uint8_t season_day_{1};
+#endif
+#ifdef USE_THERMIA_ITEC_ECO_SHORT_CYCLING
+  // Times of the last starts, a ring of one more than are allowed in the window
+  std::array<uint32_t, MAX_SHORT_CYCLING_STARTS + 1> start_times_{};
+  uint8_t start_count_{0};
+  uint8_t next_start_{0};
+  optional<bool> cycle_running_{};
+  uint8_t short_cycling_starts_{0};
+  uint32_t short_cycling_window_ms_{0};
+#endif
+#ifdef USE_THERMIA_ITEC_ECO_CLIMATE
+  HeatPumpClimate *climate_{nullptr};
+  // Last values from the bus
+  float climate_temperature_{NAN};
+  uint16_t climate_unit_state_{0};
+  uint16_t climate_unit_status_{0};
+  uint16_t climate_outputs_{0};
+  uint16_t climate_outputs_2_{0};
+  uint16_t climate_mode_{0};
+  bool climate_published_{false};
 #endif
 #ifdef USE_BINARY_SENSOR
   std::array<binary_sensor::BinarySensor *, BINARY_SENSOR_TYPE_COUNT> binary_sensors_{};

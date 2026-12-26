@@ -22,6 +22,29 @@ uart:
   baud_rate: 9600
   parity: EVEN
 
+external_components:
+  - source:
+      type: local
+      path: ../../fake_components
+    components: [fake_time]
+
+# Stands still until a test sets it, in seconds since 1970
+time:
+  - platform: fake_time
+    id: test_clock
+    timezone: UTC
+
+number:
+  - platform: template
+    name: Clock
+    optimistic: true
+    min_value: 0
+    max_value: 4000000000
+    step: 1
+    mode: box
+    on_value:
+      - lambda: id(test_clock).set_time(static_cast<time_t>(x));
+
 thermia_itec_eco:
   bus_timeout: 3s
 
@@ -38,3 +61,7 @@ button:
     on_press:
       - logger.log: Stalling
       - lambda: delay(400);
+  - platform: template
+    name: High power use
+    on_press:
+      - lambda: id(power_value) = 100000.0f;

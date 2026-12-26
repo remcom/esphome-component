@@ -151,3 +151,53 @@ def test_cop_needs_power(thermia: ModuleType) -> None:
         )
         with pytest.raises(cv.Invalid, match="electrical power"):
             module.FINAL_VALIDATE_SCHEMA({"thermia_itec_eco_id": ID("hub"), "cop": {}})
+
+
+@pytest.mark.parametrize("key", ["cop_day", "cop_season"])
+def test_period_cop_needs_power_and_time(thermia: ModuleType, key: str) -> None:
+    module = importlib.import_module("components.thermia_itec_eco.sensor")
+    config = {"thermia_itec_eco_id": ID("hub"), key: {}}
+    for estimate, error in (
+        ({"time_id": ID("time")}, "electrical power"),
+        ({"power": ID("power")}, "needs the time"),
+    ):
+        with (
+            full_config({"id": ID("hub"), "heat_estimate": estimate}),
+            pytest.raises(cv.Invalid, match=error),
+        ):
+            module.FINAL_VALIDATE_SCHEMA(config)
+    estimate = {"power": ID("power"), "time_id": ID("time")}
+    with full_config({"id": ID("hub"), "heat_estimate": estimate}):
+        module.FINAL_VALIDATE_SCHEMA(config)
+
+
+def test_season_start(schema: Callable[[ConfigType], ConfigType]) -> None:
+    def season(**options: str) -> tuple[int, int]:
+        config = schema({"heat_estimate": {"flow_per_pump_percent": 0.03, **options}})
+        return config["heat_estimate"]["season_start"]
+
+    assert season() == (7, 1)
+    assert season(season_start="09-15") == (9, 15)
+    for invalid in ("15-09", "02-30", "02-29", "september"):
+        with pytest.raises(cv.Invalid):
+            season(season_start=invalid)
+
+
+def test_climate_needs_room_sensor(thermia: ModuleType) -> None:
+    module = importlib.import_module("components.thermia_itec_eco.climate")
+    config = {"thermia_itec_eco_id": ID("hub")}
+    with full_config({"id": ID("hub")}), pytest.raises(cv.Invalid, match="room_sensor"):
+        module.FINAL_VALIDATE_SCHEMA(config)
+    with full_config({"id": ID("hub"), "room_sensor": {}}):
+        module.FINAL_VALIDATE_SCHEMA(config)
+
+
+def test_short_cycling_options(thermia: ModuleType) -> None:
+    module = importlib.import_module("components.thermia_itec_eco.binary_sensor")
+    _, cycling = module.BINARY_SENSORS["short_cycling"]
+    config = cycling({"name": "Short cycling"})
+    assert config["max_starts"] == 4
+    assert config["window"].total_milliseconds == 3600000
+    for invalid in ({"max_starts": 21}, {"max_starts": 0}, {"window": "25h"}):
+        with pytest.raises(cv.Invalid):
+            cycling({"name": "Short cycling", **invalid})

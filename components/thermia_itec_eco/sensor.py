@@ -4,6 +4,7 @@ import esphome.config_validation as cv
 from esphome.const import (
     CONF_ID,
     CONF_POWER,
+    CONF_TIME_ID,
     DEVICE_CLASS_PRESSURE,
     DEVICE_CLASS_VOLUME_FLOW_RATE,
     ENTITY_CATEGORY_DIAGNOSTIC,
@@ -27,6 +28,9 @@ from . import (
 DEPENDENCIES = ["thermia_itec_eco"]
 
 CONF_COP = "cop"
+CONF_COP_DAY = "cop_day"
+CONF_COP_SEASON = "cop_season"
+CONF_HEAT_ENERGY = "heat_energy"
 CONF_HEAT_OUTPUT = "heat_output"
 CONF_WATER_FLOW = "water_flow"
 
@@ -60,6 +64,12 @@ def _setting(unit: str | None = None, **kwargs) -> cv.Schema:
         entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
         icon=ICON_THERMOSTAT,
         **kwargs,
+    )
+
+
+def _period_cop() -> cv.Schema:
+    return sensor.sensor_schema(
+        state_class=STATE_CLASS_MEASUREMENT, accuracy_decimals=2, icon=ICON_HEAT_PUMP
     )
 
 
@@ -224,6 +234,14 @@ SENSORS: dict[str, tuple[str, cv.Schema]] = {
             icon=ICON_SNOWFLAKE_MELT,
         ),
     ),
+    CONF_HEAT_ENERGY: (
+        "SENSOR_TYPE_HEAT_ENERGY",
+        sensor.sensor_schema(
+            kind=sensor.ENERGY_KWH, accuracy_decimals=1, icon=ICON_HEAT_PUMP
+        ),
+    ),
+    CONF_COP_DAY: ("SENSOR_TYPE_COP_DAY", _period_cop()),
+    CONF_COP_SEASON: ("SENSOR_TYPE_COP_SEASON", _period_cop()),
 }
 
 CONFIG_SCHEMA = cv.Schema(
@@ -235,8 +253,23 @@ CONFIG_SCHEMA = cv.Schema(
 )
 
 
+# Sensors that need the heat_estimate block -> the options they need in it
+ESTIMATES = {
+    CONF_WATER_FLOW: (),
+    CONF_HEAT_OUTPUT: (),
+    CONF_HEAT_ENERGY: (),
+    CONF_COP: (CONF_POWER,),
+    CONF_COP_DAY: (CONF_POWER, CONF_TIME_ID),
+    CONF_COP_SEASON: (CONF_POWER, CONF_TIME_ID),
+}
+NEEDS = {
+    CONF_POWER: "the heat pump's electrical power",
+    CONF_TIME_ID: "the time",
+}
+
+
 def _final_validate(config: ConfigType) -> None:
-    for key in (CONF_WATER_FLOW, CONF_HEAT_OUTPUT, CONF_COP):
+    for key, needs in ESTIMATES.items():
         if key not in config:
             continue
         hub = fv.get_declaring_config(config[CONF_THERMIA_ITEC_ECO_ID])
@@ -244,12 +277,13 @@ def _final_validate(config: ConfigType) -> None:
             raise cv.Invalid(
                 f"{key} needs a {CONF_HEAT_ESTIMATE} block in {DOMAIN}", path=[key]
             )
-        if key == CONF_COP and CONF_POWER not in estimate:
-            raise cv.Invalid(
-                f"{key} needs the heat pump's electrical power: set {CONF_POWER} in "
-                f"the {CONF_HEAT_ESTIMATE} block of {DOMAIN}",
-                path=[key],
-            )
+        for option in needs:
+            if option not in estimate:
+                raise cv.Invalid(
+                    f"{key} needs {NEEDS[option]}: set {option} in the "
+                    f"{CONF_HEAT_ESTIMATE} block of {DOMAIN}",
+                    path=[key],
+                )
 
 
 FINAL_VALIDATE_SCHEMA = _final_validate

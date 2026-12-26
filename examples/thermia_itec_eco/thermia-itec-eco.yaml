@@ -65,7 +65,9 @@ thermia_itec_eco:
   heat_estimate:
     # Calibrate: measured flow in m³/h / pump speed in %
     flow_per_pump_percent: 0.03
-    # power: heat_pump_power  # sensor in W; adds the cop sensor
+    # For the cop, cop_day and cop_season sensors:
+    # power: heat_pump_power  # sensor in W
+    # time_id: ha_time        # a time component
 
 sensor:
   - platform: homeassistant
@@ -95,6 +97,8 @@ sensor:
       name: Circulation pump speed
     heat_output:
       name: Heat output (estimate)
+    heat_energy:
+      name: Heat energy (estimate)
     compressor_run_time:
       name: Compressor run time
     compressor_starts:
@@ -118,6 +122,12 @@ binary_sensor:
       name: Hot water top-up
     room_sensor_active:
       name: Room sensor active
+    short_cycling:
+      name: Short cycling
+
+climate:
+  - platform: thermia_itec_eco
+    name: Thermostat
 
 text_sensor:
   - platform: thermia_itec_eco
