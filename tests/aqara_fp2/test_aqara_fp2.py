@@ -6,6 +6,8 @@ VERBOSE log.
 
 Build:  esphome compile tests/components/aqara_fp2/test.host.yaml
         esphome compile tests/components/aqara_fp2/test-location-off.host.yaml
+        esphome compile tests/components/aqara_fp2/test-sleep.host.yaml
+        esphome compile tests/components/aqara_fp2/test-fall.host.yaml
 Run:    pytest tests/aqara_fp2/test_aqara_fp2.py \
             --aqara-fp2-build-dir=tests/components/aqara_fp2/.esphome/build -v
 """
@@ -31,6 +33,11 @@ PTY_LINK = Path("/tmp/aqara-fp2-radar")
 RADAR_TIMEOUT_S = 3
 API_PORT = 6068
 RESTART_DETECT_S = 5  # RESTART_DETECT_MS in aqara_fp2.cpp
+MODE_RESTART_S = 3  # MODE_RESTART_MS in aqara_fp2.cpp
+
+MODE_ZONES = 3
+MODE_FALL = 8
+MODE_SLEEP = 9
 
 OP_RESPONSE = 0x01
 OP_WRITE = 0x02
@@ -40,6 +47,8 @@ OP_REPORT = 0x05
 
 TYPE_UINT8 = 0x00
 TYPE_UINT16 = 0x01
+TYPE_UINT32 = 0x02
+TYPE_BOOL = 0x04
 TYPE_BINARY = 0x06
 
 ATTR_RADAR_SW_VERSION = 0x0102
@@ -48,8 +57,10 @@ ATTR_PRESENCE_DETECT = 0x0104
 ATTR_MONITOR_MODE = 0x0105
 ATTR_PRESENCE_SENSITIVITY = 0x0111
 ATTR_LOCATION_REPORT_ENABLE = 0x0112
+ATTR_RESET_PRESENCE = 0x0113
 ATTR_ZONE_MAP = 0x0114
 ATTR_DETECT_ZONE_MOTION = 0x0115
+ATTR_WORK_MODE = 0x0116
 ATTR_LOCATION_TRACKING_DATA = 0x0117
 ATTR_ANGLE_SENSOR_DATA = 0x0120
 ATTR_ZONE_SENSITIVITY = 0x0151
@@ -59,28 +70,37 @@ ATTR_TEMPERATURE = 0x0128
 ATTR_THERMO_DATA = 0x0141
 ATTR_ZONE_PRESENCE = 0x0142
 ATTR_DEVICE_DIRECTION = 0x0143
+ATTR_INTERFERENCE_MAP = 0x0110
+ATTR_EDGE_MAP = 0x0107
+ATTR_FALL_DETECT = 0x0121
+ATTR_SLEEP_DATA = 0x0159
+ATTR_SLEEP_STATE = 0x0161
+ATTR_SLEEP_PRESENCE = 0x0167
 
 TARGET_RECORD_LEN = 14
 
-# Configuration writes for tests/components/aqara_fp2/common.yaml (interference grid, a zone and
-# a second one without an area).
+# Configuration writes for tests/components/aqara_fp2/common.yaml (interference and edge grid, a zone
+# and a second one without an area).
+ATTR_FIRST = 0x0122  # left/right reverse
 EXPECTED_CONFIG = [
+    ATTR_FIRST,
+    0x0170,  # mounting position
+    ATTR_LOCATION_REPORT_ENABLE,
+    ATTR_PRESENCE_SENSITIVITY,
+    0x0163,  # AI person detection
     ATTR_MONITOR_MODE,
-    0x0122,  # left/right reverse
-    0x0111,  # presence sensitivity
     0x0106,  # closing setting
-    0x0153,  # close/away enable
+    ATTR_ZONE_CLOSE_AWAY,
     0x0158,  # people count report
     0x0162,  # people number
-    0x0163,  # target type
-    0x0170,  # mounting position
     0x0172,  # dwell time
     0x0173,  # walk distance
     0x0138,  # thermo enable
-    0x0141,  # thermo data
-    ATTR_LOCATION_REPORT_ENABLE,
-    0x0116,  # work mode
-    0x0110,  # interference map
+    ATTR_THERMO_DATA,
+    0x0157,  # posture
+    ATTR_WORK_MODE,
+    ATTR_INTERFERENCE_MAP,
+    ATTR_EDGE_MAP,
     ATTR_ZONE_MAP,
     0x0151,  # zone 1 sensitivity
     ATTR_ZONE_MAP,
@@ -171,8 +191,8 @@ class FakeRadar:
     def heartbeat(self, version: int = 5) -> None:
         self.report(ATTR_RADAR_SW_VERSION, TYPE_UINT8, bytes([version]))
 
-    def ack(self, frame: Frame) -> None:
-        self.send(OP_ACK, attribute(frame.attr, 0x03))
+    def ack(self, frame: Frame, status: int = 0) -> None:
+        self.send(OP_ACK, attribute(frame.attr, TYPE_UINT8, bytes([status])))
 
     def _parse(self) -> Frame | None:
         start = self.rx.find(b"\x55\x00\x01")
@@ -260,6 +280,24 @@ def radar(request: pytest.FixtureRequest) -> Iterator[FakeRadar]:
 def radar_location_off(request: pytest.FixtureRequest) -> Iterator[FakeRadar]:
     """test-location-off.host.yaml: location reporting off at boot."""
     fake = _start_radar(request, "aqara-fp2-location-off-host")
+    yield fake
+    with contextlib.suppress(OSError):
+        fake.close()
+
+
+@pytest.fixture
+def radar_sleep(request: pytest.FixtureRequest) -> Iterator[FakeRadar]:
+    """test-sleep.host.yaml"""
+    fake = _start_radar(request, "aqara-fp2-sleep-host")
+    yield fake
+    with contextlib.suppress(OSError):
+        fake.close()
+
+
+@pytest.fixture
+def radar_fall(request: pytest.FixtureRequest) -> Iterator[FakeRadar]:
+    """test-fall.host.yaml"""
+    fake = _start_radar(request, "aqara-fp2-fall-host")
     yield fake
     with contextlib.suppress(OSError):
         fake.close()
@@ -360,12 +398,39 @@ def test_zone_motion_times_out(radar: FakeRadar) -> None:
     radar.wait_log(r"'Sofa motion' >> OFF", timeout=0.5, start=start)
 
 
+def test_zone_events(radar: FakeRadar) -> None:
+    """Only enter and leave are about the zone itself; near the zone is not motion in it."""
+    radar.configure()
+    start = len(radar.log)
+    for state, event in ((0x10, "approach"), (0x20, "away")):
+        radar.report(ATTR_DETECT_ZONE_MOTION, TYPE_UINT16, bytes([1, state]))
+        radar.wait_log(rf"Sofa event {event}", start=start)
+    assert not any("'Sofa motion' >> ON" in line for line in radar.log[start:])
+
+    radar.report(ATTR_DETECT_ZONE_MOTION, TYPE_UINT16, b"\x01\x01")
+    radar.wait_log(r"Sofa event enter", start=start)
+    radar.wait_log(r"'Sofa motion' >> ON", start=start)
+    radar.report(ATTR_DETECT_ZONE_MOTION, TYPE_UINT16, b"\x01\x02")
+    radar.wait_log(r"Sofa event leave", start=start)
+    radar.wait_log(r"'Sofa motion' >> OFF", timeout=0.5, start=start)
+
+
+def test_reset_presence(radar: FakeRadar, press_button: Callable) -> None:
+    press_button(API_PORT, "Reset presence")
+    radar.wait_log(r"Presence not reset")
+    radar.configure()
+    press_button(API_PORT, "Reset presence")
+    write = radar.expect_frame()
+    assert (write.op, write.attr) == (OP_WRITE, ATTR_RESET_PRESENCE)
+    assert write.payload[2:] == bytes([TYPE_BOOL, 1])
+
+
 def test_location_report_publishes_targets(radar: FakeRadar) -> None:
     radar.configure()
     record = bytes([0])
     for value in (100, -200, 1500, -30):  # x, y, z, speed
         record += value.to_bytes(2, "big", signed=True)
-    record += bytes(5)  # snr, classifier, posture, active
+    record += bytes([0, 9, 0, 1, 1])  # snr, classification, posture (sitting), zone
     blob = bytes([1]) + record
     radar.report(
         ATTR_LOCATION_TRACKING_DATA, TYPE_BINARY, len(blob).to_bytes(2, "big") + blob
@@ -375,6 +440,8 @@ def test_location_report_publishes_targets(radar: FakeRadar) -> None:
     radar.wait_log(r"'Target 1 X' >> 100 mm")
     radar.wait_log(r"'Target 1 Y' >> -200 mm")
     radar.wait_log(r"'Target 1 speed' >> -30 mm/s")
+    radar.wait_log(r"'Target 1 classification' >> 0")
+    radar.wait_log(r"'Target 1 posture' >> 'sitting'")
     radar.wait_log(r"'Target count' >> 1")
     radar.wait_log(r"'Has target' >> ON")
 
@@ -468,6 +535,17 @@ def test_sensitivity_changed_at_runtime(radar: FakeRadar) -> None:
 
 
 @pytest.mark.usefixtures("default_sensitivity")
+def test_refused_sensitivity_reverted(radar: FakeRadar) -> None:
+    """With AI person detection on, the radar refuses every sensitivity but the highest."""
+    radar.configure()
+    start = len(radar.log)
+    select_option("Presence sensitivity", "low")
+    radar.ack(radar.expect_frame(), status=1)
+    radar.wait_log(r"Radar refused 0x0111", start=start)
+    radar.wait_log(r"'Presence sensitivity' >> medium", start=start)
+
+
+@pytest.mark.usefixtures("default_sensitivity")
 def test_sensitivity_changed_before_configuration(radar: FakeRadar) -> None:
     select_option("Presence sensitivity", "low")
     radar.expect_silence(0.3)
@@ -550,6 +628,27 @@ def test_zone_drawn_at_runtime(radar: FakeRadar) -> None:
 
 
 @pytest.mark.usefixtures("default_zones")
+def test_areas_drawn_at_runtime(radar: FakeRadar) -> None:
+    frames = {frame.attr: frame for frame in radar.configure()}
+    assert not any(frames[ATTR_INTERFERENCE_MAP].payload[5:])
+    assert not any(frames[ATTR_EDGE_MAP].payload[5:])
+
+    set_numbers(Fan_X1=1, Fan_Y1=2, Fan_X2=2, Fan_Y2=2)
+    frames = acknowledge_writes(radar)
+    assert frames[0].attr == ATTR_INTERFERENCE_MAP
+    assert frames[0].payload[5:] == zone_map(1, 1, 0x3000)
+    assert ATTR_EDGE_MAP not in [frame.attr for frame in frames]
+    assert ATTR_ZONE_MAP not in [frame.attr for frame in frames]
+
+    # The radar wants the cells outside the room
+    set_numbers(Room_X1=1, Room_Y1=1, Room_X2=14, Room_Y2=10)
+    frames = acknowledge_writes(radar)
+    assert frames[0].attr == ATTR_EDGE_MAP
+    room = zone_map(0, 10, 0x3FFF)
+    assert frames[0].payload[5:] == bytes(cells ^ 0xFF for cells in room)
+
+
+@pytest.mark.usefixtures("default_zones")
 def test_zone_drawn_before_configuration(radar: FakeRadar) -> None:
     set_numbers(Sofa_X1=1, Sofa_X2=1)
     radar.expect_silence(0.3)
@@ -594,6 +693,90 @@ def test_radar_restart_detected(radar: FakeRadar) -> None:
     radar.wait_log(r"The radar restarted")
     radar.wait_log(r"'Presence' >> UNKNOWN")
     assert len(radar.configure()) == len(EXPECTED_CONFIG)
+
+
+def switch_mode(radar: FakeRadar, mode: int) -> list[Frame]:
+    """The radar starts in zone detection, is switched to `mode`, restarts and is configured."""
+    radar.heartbeat()
+    radar.report(ATTR_WORK_MODE, TYPE_UINT8, bytes([MODE_ZONES]))
+    assert radar.expect_frame().op == OP_ACK
+    radar.heartbeat()
+    write = radar.expect_frame()
+    assert (write.op, write.attr) == (OP_WRITE, ATTR_WORK_MODE)
+    assert write.payload[2:] == bytes([TYPE_UINT8, mode])
+    radar.ack(write)
+
+    # Not configured before the radar is up again
+    radar.heartbeat()
+    radar.report(ATTR_WORK_MODE, TYPE_UINT8, bytes([mode]))
+    assert radar.expect_frame().op == OP_ACK
+    radar.expect_silence(MODE_RESTART_S)
+    return radar.configure()
+
+
+def test_sleep(radar_sleep: FakeRadar) -> None:
+    radar = radar_sleep
+    frames = switch_mode(radar, MODE_SLEEP)
+    assert {frame.attr: frame.payload[2:] for frame in frames} == {
+        ATTR_FIRST: bytes([TYPE_UINT8, 0]),
+        0x0170: bytes([TYPE_UINT8, 1]),
+        ATTR_LOCATION_REPORT_ENABLE: bytes([TYPE_UINT8, 1]),
+        0x0178: bytes([TYPE_UINT16, 0, 250]),
+        0x0169: bytes([TYPE_UINT32, 0, 160, 0, 200]),
+        0x0168: bytes([TYPE_UINT8, 1]),
+        0x0177: bytes([TYPE_UINT16, 0, 55]),
+    }
+
+    def vitals(heart: int, heart_ok: int, breath: int, breath_ok: int) -> None:
+        record = bytes([6, 0, 0, heart, 0, heart_ok, breath, 0, breath_ok, 5, 5, 2])
+        radar.report(ATTR_SLEEP_DATA, TYPE_BINARY, b"\x00\x0c" + record)
+
+    radar.report(ATTR_SLEEP_PRESENCE, TYPE_UINT8, b"\x01")
+    radar.wait_log(r"'In bed' >> ON")
+    radar.report(ATTR_SLEEP_STATE, TYPE_UINT8, b"\x02")
+    radar.wait_log(r"'Sleep state' >> 'deep'")
+    # The radar's placeholders until it measures something
+    vitals(70, 50, 15, 50)
+    vitals(61, 100, 13, 100)
+    radar.wait_log(r"'Heart rate' >> 61")
+    radar.wait_log(r"'Breathing rate' >> 13")
+    assert not any("'Heart rate' >> 70" in line for line in radar.log)
+
+    start = len(radar.log)
+    radar.report(ATTR_SLEEP_PRESENCE, TYPE_UINT8, b"\x00")
+    radar.wait_log(r"'In bed' >> OFF", start=start)
+    radar.wait_log(r"'Heart rate' >> (nan|UNKNOWN)", start=start)
+    radar.wait_log(r"'Sleep state' >> 'none'", start=start)
+
+
+def test_fall(radar_fall: FakeRadar) -> None:
+    radar = radar_fall
+    frames = switch_mode(radar, MODE_FALL)
+    writes = {frame.attr: frame.payload[2:] for frame in frames}
+    assert writes[0x0123] == bytes([TYPE_UINT8, 3])
+    assert writes[0x0178] == (bytes([TYPE_UINT16]) + (260).to_bytes(2, "big"))
+    assert ATTR_WORK_MODE not in writes
+    radar.wait_log(r"'Fall' >> OFF")
+    radar.report(ATTR_FALL_DETECT, TYPE_UINT8, b"\x01")
+    radar.wait_log(r"'Fall' >> ON")
+
+
+def test_mode_not_taken(radar_fall: FakeRadar) -> None:
+    """The radar stores its mode in flash: only a few attempts."""
+    radar = radar_fall
+    for _ in range(3):
+        radar.report(ATTR_WORK_MODE, TYPE_UINT8, bytes([MODE_ZONES]))
+        assert radar.expect_frame().op == OP_ACK
+        radar.heartbeat()
+        write = radar.expect_frame()
+        assert write.attr == ATTR_WORK_MODE
+        radar.ack(write)
+        time.sleep(MODE_RESTART_S + 0.2)
+    radar.report(ATTR_WORK_MODE, TYPE_UINT8, bytes([MODE_ZONES]))
+    assert radar.expect_frame().op == OP_ACK
+    radar.heartbeat()
+    radar.wait_log(r"does not start in the configured mode")
+    radar.expect_silence(0.5)
 
 
 def test_corrupt_frame_ignored(radar: FakeRadar) -> None:
@@ -651,15 +834,15 @@ def test_radar_query_answered(radar: FakeRadar, attr: int, value: bytes) -> None
 def test_unacknowledged_configuration_restarts_on_heartbeat(radar: FakeRadar) -> None:
     radar.heartbeat()
     first = radar.expect_frame()
-    assert first.attr == ATTR_MONITOR_MODE
+    assert first.attr == ATTR_FIRST
     # Sent three times in total, then given up.
     for _ in range(2):
         assert radar.expect_frame(timeout=1.0).payload == first.payload
     radar.expect_silence(1.0)
-    radar.wait_log(r"Radar did not acknowledge 0x0105")
+    radar.wait_log(r"Radar did not acknowledge 0x0122")
 
     radar.heartbeat()
-    assert radar.expect_frame().attr == ATTR_MONITOR_MODE
+    assert radar.expect_frame().attr == ATTR_FIRST
 
 
 def test_reports_acknowledged_while_a_write_waits(radar: FakeRadar) -> None:
@@ -686,4 +869,4 @@ def test_watchdog_reconfigures_after_silence(radar: FakeRadar) -> None:
     radar.wait_log(r"'Presence' >> UNKNOWN")
 
     radar.heartbeat()
-    assert radar.expect_frame().attr == ATTR_MONITOR_MODE
+    assert radar.expect_frame().attr == ATTR_FIRST

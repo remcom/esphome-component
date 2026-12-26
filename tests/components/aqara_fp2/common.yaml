@@ -43,6 +43,32 @@ aqara_fp2:
 
 number:
   - platform: aqara_fp2
+    interference_area:
+      x1:
+        id: fan_x1
+        name: Fan X1
+      y1:
+        id: fan_y1
+        name: Fan Y1
+      x2:
+        id: fan_x2
+        name: Fan X2
+      y2:
+        id: fan_y2
+        name: Fan Y2
+    room_area:
+      x1:
+        id: room_x1
+        name: Room X1
+      y1:
+        id: room_y1
+        name: Room Y1
+      x2:
+        id: room_x2
+        name: Room X2
+      y2:
+        id: room_y2
+        name: Room Y2
     zone_1:
       x1:
         id: sofa_x1
@@ -102,11 +128,15 @@ sensor:
         name: Target 1 Z
       speed:
         name: Target 1 speed
+      classification:
+        name: Target 1 classification
 
 button:
   - platform: aqara_fp2
     restart_radar:
       name: Restart radar
+    reset_presence:
+      name: Reset presence
 
 event:
   - platform: aqara_fp2
@@ -116,6 +146,13 @@ event:
         - logger.log:
             format: "Movement event %s"
             args: [event_type.c_str()]
+    zone_1:
+      movement:
+        name: Sofa movement
+        on_event:
+          - logger.log:
+              format: "Sofa event %s"
+              args: [event_type.c_str()]
 
 select:
   - platform: aqara_fp2
@@ -131,6 +168,9 @@ text_sensor:
   - platform: aqara_fp2
     radar_version:
       name: Radar version
+    target_1:
+      posture:
+        name: Target 1 posture
 
 switch:
   - platform: aqara_fp2

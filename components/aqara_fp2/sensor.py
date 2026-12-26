@@ -9,6 +9,7 @@ from esphome.const import (
     DEVICE_CLASS_DISTANCE,
     DEVICE_CLASS_SPEED,
     ENTITY_CATEGORY_DIAGNOSTIC,
+    STATE_CLASS_MEASUREMENT,
     UNIT_DEGREES,
     UNIT_MILLIMETER,
 )
@@ -17,13 +18,18 @@ from esphome.types import ConfigType
 from . import (
     CONF_AQARA_FP2_ACCEL_ID,
     CONF_AQARA_FP2_ID,
+    MODE_SLEEP,
     FP2Accel,
     FP2Component,
     require_accel_for,
+    require_mode,
 )
 
 DEPENDENCIES = ["aqara_fp2"]
 
+CONF_BREATHING_RATE = "breathing_rate"
+CONF_CLASSIFICATION = "classification"
+CONF_HEART_RATE = "heart_rate"
 CONF_TARGET_COUNT = "target_count"
 CONF_RADAR_TEMPERATURE = "radar_temperature"
 CONF_TILT_ANGLE = "tilt_angle"
@@ -31,6 +37,8 @@ CONF_Z = "z"
 
 MAX_TARGETS = 5
 
+UNIT_BEATS_PER_MINUTE = "bpm"
+UNIT_BREATHS_PER_MINUTE = "br/min"
 UNIT_MILLIMETER_PER_SECOND = "mm/s"
 
 ICON_ACCOUNT_GROUP = "mdi:account-group"
@@ -38,6 +46,9 @@ ICON_ANGLE_ACUTE = "mdi:angle-acute"
 ICON_ALPHA_X_BOX_OUTLINE = "mdi:alpha-x-box-outline"
 ICON_ALPHA_Y_BOX_OUTLINE = "mdi:alpha-y-box-outline"
 ICON_ALPHA_Z_BOX_OUTLINE = "mdi:alpha-z-box-outline"
+ICON_ACCOUNT_QUESTION = "mdi:account-question"
+ICON_HEART_PULSE = "mdi:heart-pulse"
+ICON_LUNGS = "mdi:lungs"
 ICON_SPEEDOMETER_SLOW = "mdi:speedometer-slow"
 
 
@@ -68,6 +79,12 @@ def _target_schema() -> cv.Schema:
                 icon=ICON_SPEEDOMETER_SLOW,
                 accuracy_decimals=0,
             ),
+            # The radar's raw value: 0 = person
+            cv.Optional(CONF_CLASSIFICATION): sensor.sensor_schema(
+                icon=ICON_ACCOUNT_QUESTION,
+                accuracy_decimals=0,
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
         }
     )
 
@@ -85,6 +102,18 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_RADAR_TEMPERATURE): sensor.sensor_schema(
                 kind=sensor.TEMPERATURE, accuracy_decimals=0
             ),
+            cv.Optional(CONF_HEART_RATE): sensor.sensor_schema(
+                unit_of_measurement=UNIT_BEATS_PER_MINUTE,
+                state_class=STATE_CLASS_MEASUREMENT,
+                accuracy_decimals=0,
+                icon=ICON_HEART_PULSE,
+            ),
+            cv.Optional(CONF_BREATHING_RATE): sensor.sensor_schema(
+                unit_of_measurement=UNIT_BREATHS_PER_MINUTE,
+                state_class=STATE_CLASS_MEASUREMENT,
+                accuracy_decimals=0,
+                icon=ICON_LUNGS,
+            ),
             cv.Optional(CONF_TILT_ANGLE): sensor.sensor_schema(
                 unit_of_measurement=UNIT_DEGREES,
                 accuracy_decimals=0,
@@ -99,11 +128,18 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
+FINAL_VALIDATE_SCHEMA = require_mode(
+    (MODE_SLEEP,), CONF_HEART_RATE, CONF_BREATHING_RATE
+)
+
+
 async def to_code(config: ConfigType) -> None:
     hub = await cg.get_variable(config[CONF_AQARA_FP2_ID])
     sensors = sensor.sub_sensors(config)
     await sensors(CONF_TARGET_COUNT, hub.set_target_count_sensor)
     await sensors(CONF_RADAR_TEMPERATURE, hub.set_radar_temperature_sensor)
+    await sensors(CONF_HEART_RATE, hub.set_heart_rate_sensor)
+    await sensors(CONF_BREATHING_RATE, hub.set_breathing_rate_sensor)
     if (accel_id := config.get(CONF_AQARA_FP2_ACCEL_ID)) is not None:
         accel = await cg.get_variable(accel_id)
         await sensors(CONF_TILT_ANGLE, accel.set_tilt_angle_sensor)
@@ -120,5 +156,11 @@ async def to_code(config: ConfigType) -> None:
                 cg.add(
                     hub.set_target_speed_sensor(
                         n, await sensor.new_sensor(speed_config)
+                    )
+                )
+            if (class_config := target_config.get(CONF_CLASSIFICATION)) is not None:
+                cg.add(
+                    hub.set_target_classification_sensor(
+                        n, await sensor.new_sensor(class_config)
                     )
                 )

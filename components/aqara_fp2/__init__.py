@@ -2,7 +2,15 @@ from esphome import pins
 import esphome.codegen as cg
 from esphome.components import i2c, uart
 import esphome.config_validation as cv
-from esphome.const import CONF_ID, CONF_RESET_PIN, CONF_SENSITIVITY
+from esphome.const import (
+    CONF_ID,
+    CONF_LENGTH,
+    CONF_MODE,
+    CONF_POSITION,
+    CONF_RESET_PIN,
+    CONF_SENSITIVITY,
+    CONF_WIDTH,
+)
 from esphome.core import CORE
 import esphome.final_validate as fv
 from esphome.types import ConfigType
@@ -15,11 +23,18 @@ aqara_fp2_ns = cg.esphome_ns.namespace("aqara_fp2")
 FP2Component = aqara_fp2_ns.class_("FP2Component", cg.Component, uart.UARTDevice)
 FP2Accel = aqara_fp2_ns.class_("FP2Accel", cg.Component, i2c.I2CDevice)
 LocationReportSwitch = aqara_fp2_ns.class_("LocationReportSwitch")
+GridType = aqara_fp2_ns.enum("GridType")
+RadarMode = aqara_fp2_ns.enum("RadarMode", is_class=True)
 
 CONF_AQARA_FP2_ID = "aqara_fp2_id"
 CONF_AQARA_FP2_ACCEL_ID = "aqara_fp2_accel_id"
 
 CONF_ACCEL = "accel"
+CONF_AI_PERSON_DETECTION = "ai_person_detection"
+CONF_BED = "bed"
+CONF_CEILING_HEIGHT = "ceiling_height"
+CONF_FALL_SENSITIVITY = "fall_sensitivity"
+CONF_MATTRESS_HEIGHT = "mattress_height"
 CONF_MOUNTING_POSITION = "mounting_position"
 CONF_LEFT_RIGHT_REVERSE = "left_right_reverse"
 CONF_PRESENCE_SENSITIVITY = "presence_sensitivity"
@@ -45,10 +60,46 @@ MOUNTING_POSITIONS = {
     "right_corner": 0x03,
 }
 
+GRID_TYPES = {
+    CONF_INTERFERENCE_GRID: GridType.GRID_TYPE_INTERFERENCE,
+    CONF_EXIT_GRID: GridType.GRID_TYPE_EXIT,
+    CONF_EDGE_GRID: GridType.GRID_TYPE_EDGE,
+}
+
 SENSITIVITY_LEVELS = {
     "low": 1,
     "medium": 2,
     "high": 3,
+}
+
+MODE_ZONE_DETECTION = "zone_detection"
+MODE_FALL_DETECTION = "fall_detection"
+MODE_SLEEP = "sleep"
+
+MODES = {
+    MODE_ZONE_DETECTION: RadarMode.RADAR_MODE_ZONE_DETECTION,
+    MODE_FALL_DETECTION: RadarMode.RADAR_MODE_FALL_DETECTION,
+    MODE_SLEEP: RadarMode.RADAR_MODE_SLEEP,
+}
+
+# Where the bed is relative to the sensor: in front of it, or a quarter of its width to one side.
+# Which side is which has not been confirmed.
+BED_POSITIONS = {
+    "center": 0,
+    "side_1": 1,
+    "side_2": 2,
+}
+
+# Hub options that only one or some of the modes use
+MODE_OPTIONS = {
+    CONF_AI_PERSON_DETECTION: (MODE_ZONE_DETECTION,),
+    CONF_INTERFERENCE_GRID: (MODE_ZONE_DETECTION,),
+    CONF_EXIT_GRID: (MODE_ZONE_DETECTION,),
+    CONF_EDGE_GRID: (MODE_ZONE_DETECTION,),
+    CONF_ZONES: (MODE_ZONE_DETECTION,),
+    CONF_FALL_SENSITIVITY: (MODE_FALL_DETECTION,),
+    CONF_CEILING_HEIGHT: (MODE_FALL_DETECTION, MODE_SLEEP),
+    CONF_BED: (MODE_SLEEP,),
 }
 
 # Zone ids are indexes into the radar's 32-entry zone activation list (MAX_ZONES in aqara_fp2.h).
@@ -114,6 +165,52 @@ def grid_to_area(grid: list[int]) -> tuple[int, int, int, int] | None:
     return (x1, y1, x2, y2)
 
 
+def invert_grid(grid: list[int]) -> list[int]:
+    """The cells of the 14x14 area that are not in `grid`."""
+    area = (1 << GRID_INPUT_COLS) - 1
+    inverted = [0] * GRID_SIZE
+    for row in range(GRID_INPUT_ROWS):
+        bits = ~(grid[row * 2] << 8 | grid[row * 2 + 1]) & area
+        inverted[row * 2] = bits >> 8
+        inverted[row * 2 + 1] = bits & 0xFF
+    return inverted
+
+
+def require_mode(modes: tuple[str, ...], *keys: str):
+    """Platform final validator: `keys` need the radar to run in one of `modes`."""
+
+    def validator(config: ConfigType) -> None:
+        hub = fv.full_config.get().get(DOMAIN, {})
+        mode = hub.get(CONF_MODE, MODE_ZONE_DETECTION)
+        for key in keys:
+            if key in config and mode not in modes:
+                raise cv.Invalid(
+                    f"{key} needs {DOMAIN} with '{CONF_MODE}: {' or '.join(modes)}'",
+                    path=[key],
+                )
+
+    return validator
+
+
+def _validate_mode_options(config: ConfigType) -> ConfigType:
+    for key, modes in MODE_OPTIONS.items():
+        if key in config and config[CONF_MODE] not in modes:
+            raise cv.Invalid(
+                f"{key} is only used with '{CONF_MODE}: {' or '.join(modes)}'",
+                path=[key],
+            )
+    return config
+
+
+def _centimeters(minimum: float, maximum: float) -> cv.All:
+    """A distance between `minimum` and `maximum` meters, in whole cm."""
+    return cv.All(
+        cv.distance,
+        cv.Range(min=minimum, max=maximum),
+        lambda value: round(value * 100),
+    )
+
+
 def require_accel_for(*keys: str):
     """Platform validator: resolve the accelerometer ID when any of `keys` is configured.
 
@@ -141,6 +238,16 @@ ZONE_SCHEMA = cv.Schema(
     }
 )
 
+# The limits and defaults of the radar's sleep firmware
+BED_SCHEMA = cv.Schema(
+    {
+        cv.Optional(CONF_WIDTH, default="2m"): _centimeters(0.5, 4),
+        cv.Optional(CONF_LENGTH, default="2m"): _centimeters(0.5, 4),
+        cv.Optional(CONF_POSITION, default="center"): cv.enum(BED_POSITIONS),
+        cv.Optional(CONF_MATTRESS_HEIGHT): _centimeters(0.01, 1.5),
+    }
+)
+
 ACCEL_SCHEMA = (
     cv.Schema(
         {
@@ -157,6 +264,13 @@ CONFIG_SCHEMA = cv.All(
             cv.GenerateID(): cv.declare_id(FP2Component),
             cv.Optional(CONF_ACCEL): ACCEL_SCHEMA,
             cv.Optional(CONF_RESET_PIN): pins.gpio_output_pin_schema,
+            cv.Optional(CONF_MODE, default=MODE_ZONE_DETECTION): cv.enum(
+                MODES, lower=True
+            ),
+            cv.Optional(CONF_AI_PERSON_DETECTION): cv.boolean,
+            cv.Optional(CONF_FALL_SENSITIVITY): cv.enum(SENSITIVITY_LEVELS),
+            cv.Optional(CONF_CEILING_HEIGHT): _centimeters(1.5, 4),
+            cv.Optional(CONF_BED): BED_SCHEMA,
             cv.Optional(CONF_MOUNTING_POSITION, default="wall"): cv.enum(
                 MOUNTING_POSITIONS
             ),
@@ -184,6 +298,7 @@ CONFIG_SCHEMA = cv.All(
     )
     .extend(uart.UART_DEVICE_SCHEMA)
     .extend(cv.COMPONENT_SCHEMA),
+    _validate_mode_options,
     cv.require_esphome_version(2026, 12, 0),
 )
 
@@ -254,6 +369,16 @@ async def to_code(config: ConfigType) -> None:
     if (reset_pin := config.get(CONF_RESET_PIN)) is not None:
         cg.add(var.set_reset_pin(await cg.gpio_pin_expression(reset_pin)))
 
+    mode = config[CONF_MODE]
+    cg.add(var.set_mode(mode))
+    cg.add_optional(var.set_ai_person_detection, config.get(CONF_AI_PERSON_DETECTION))
+    cg.add_optional(var.set_fall_sensitivity, config.get(CONF_FALL_SENSITIVITY))
+    cg.add_optional(var.set_ceiling_height, config.get(CONF_CEILING_HEIGHT))
+    if mode == MODE_SLEEP:
+        bed = config.get(CONF_BED) or BED_SCHEMA({})
+        cg.add(var.set_bed(bed[CONF_WIDTH], bed[CONF_LENGTH], bed[CONF_POSITION]))
+        cg.add_optional(var.set_mattress_height, bed.get(CONF_MATTRESS_HEIGHT))
+
     cg.add(var.set_mounting_position(config[CONF_MOUNTING_POSITION]))
     cg.add(var.set_left_right_reverse(config[CONF_LEFT_RIGHT_REVERSE]))
     cg.add(var.set_presence_sensitivity(config[CONF_PRESENCE_SENSITIVITY]))
@@ -265,6 +390,6 @@ async def to_code(config: ConfigType) -> None:
     )
     cg.add(var.set_motion_timeout(config[CONF_MOTION_TIMEOUT].total_milliseconds))
 
-    cg.add_optional(var.set_interference_grid, config.get(CONF_INTERFERENCE_GRID))
-    cg.add_optional(var.set_exit_grid, config.get(CONF_EXIT_GRID))
-    cg.add_optional(var.set_edge_grid, config.get(CONF_EDGE_GRID))
+    for key, grid_type in GRID_TYPES.items():
+        if (grid := config.get(key)) is not None:
+            cg.add(var.set_grid(grid_type, grid))

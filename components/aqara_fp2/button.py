@@ -8,8 +8,12 @@ from . import CONF_AQARA_FP2_ID, FP2Component, aqara_fp2_ns
 
 DEPENDENCIES = ["aqara_fp2"]
 
+CONF_RESET_PRESENCE = "reset_presence"
 CONF_RESTART_RADAR = "restart_radar"
 
+ICON_ACCOUNT_OFF = "mdi:account-off"
+
+ResetPresenceButton = aqara_fp2_ns.class_("ResetPresenceButton", button.Button)
 RestartRadarButton = aqara_fp2_ns.class_("RestartRadarButton", button.Button)
 
 CONFIG_SCHEMA = {
@@ -20,6 +24,11 @@ CONFIG_SCHEMA = {
         device_class=DEVICE_CLASS_RESTART,
         entity_category=ENTITY_CATEGORY_CONFIG,
     ),
+    cv.Optional(CONF_RESET_PRESENCE): button.button_schema(
+        ResetPresenceButton,
+        entity_category=ENTITY_CATEGORY_CONFIG,
+        icon=ICON_ACCOUNT_OFF,
+    ),
 }
 
 
@@ -27,3 +36,4 @@ async def to_code(config: ConfigType) -> None:
     hub = await cg.get_variable(config[CONF_AQARA_FP2_ID])
     buttons = button.sub_buttons(config, parent=hub)
     await buttons(CONF_RESTART_RADAR, hub.set_restart_radar_button)
+    await buttons(CONF_RESET_PRESENCE, hub.set_reset_presence_button)

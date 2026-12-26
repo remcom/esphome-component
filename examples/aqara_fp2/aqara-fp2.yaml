@@ -126,6 +126,9 @@ event:
   - platform: aqara_fp2
     movement:
       name: Movement
+    zone_1:
+      movement:
+        name: Zone 1 movement
 
 sensor:
   - platform: aqara_fp2
@@ -154,5 +157,7 @@ switch:
 
 button:
   - platform: aqara_fp2
+    reset_presence:  # when it keeps seeing somebody who left
+      name: Reset presence
     restart_radar:
       name: Restart radar

@@ -37,6 +37,14 @@ button:
       - number.set: {id: desk_y1, value: 0}
       - number.set: {id: desk_x2, value: 0}
       - number.set: {id: desk_y2, value: 0}
+      - number.set: {id: fan_x1, value: 0}
+      - number.set: {id: fan_y1, value: 0}
+      - number.set: {id: fan_x2, value: 0}
+      - number.set: {id: fan_y2, value: 0}
+      - number.set: {id: room_x1, value: 0}
+      - number.set: {id: room_y1, value: 0}
+      - number.set: {id: room_x2, value: 0}
+      - number.set: {id: room_y2, value: 0}
 
 uart:
   id: uart_bus

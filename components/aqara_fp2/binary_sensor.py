@@ -7,6 +7,7 @@ from esphome.const import (
     CONF_MOTION,
     DEVICE_CLASS_MOTION,
     DEVICE_CLASS_OCCUPANCY,
+    DEVICE_CLASS_SAFETY,
     DEVICE_CLASS_VIBRATION,
     ENTITY_CATEGORY_DIAGNOSTIC,
 )
@@ -17,15 +18,18 @@ from . import (
     CONF_AQARA_FP2_ID,
     CONF_PRESENCE,
     MAX_ZONES,
+    MODE_FALL_DETECTION,
     FP2Accel,
     FP2Component,
     require_accel_for,
+    require_mode,
     validate_zone_keys,
     zone_key,
 )
 
 DEPENDENCIES = ["aqara_fp2"]
 
+CONF_FALL = "fall"
 CONF_VIBRATION = "vibration"
 
 
@@ -55,6 +59,9 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_HAS_TARGET): binary_sensor.binary_sensor_schema(
                 device_class=DEVICE_CLASS_OCCUPANCY,
             ),
+            cv.Optional(CONF_FALL): binary_sensor.binary_sensor_schema(
+                device_class=DEVICE_CLASS_SAFETY,
+            ),
             cv.Optional(CONF_VIBRATION): binary_sensor.binary_sensor_schema(
                 device_class=DEVICE_CLASS_VIBRATION,
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
@@ -69,7 +76,12 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
-FINAL_VALIDATE_SCHEMA = validate_zone_keys
+def _final_validate(config: ConfigType) -> None:
+    validate_zone_keys(config)
+    require_mode((MODE_FALL_DETECTION,), CONF_FALL)(config)
+
+
+FINAL_VALIDATE_SCHEMA = _final_validate
 
 
 async def to_code(config: ConfigType) -> None:
@@ -78,6 +90,7 @@ async def to_code(config: ConfigType) -> None:
     await binary_sensors(CONF_PRESENCE, hub.set_presence_binary_sensor)
     await binary_sensors(CONF_MOTION, hub.set_motion_binary_sensor)
     await binary_sensors(CONF_HAS_TARGET, hub.set_target_binary_sensor)
+    await binary_sensors(CONF_FALL, hub.set_fall_binary_sensor)
     if (accel_id := config.get(CONF_AQARA_FP2_ACCEL_ID)) is not None:
         accel = await cg.get_variable(accel_id)
         await binary_sensors(CONF_VIBRATION, accel.set_vibration_binary_sensor)

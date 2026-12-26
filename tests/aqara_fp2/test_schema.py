@@ -169,3 +169,85 @@ def test_zone_entities_need_a_defined_zone(platform: str) -> None:
 def test_sensitivity_options_follow_the_radar_values() -> None:
     module = importlib.import_module("components.aqara_fp2.select")
     assert module.OPTIONS == ["low", "medium", "high"]
+
+
+@pytest.mark.parametrize(
+    ("options", "mode"),
+    [
+        ({"zones": [{"grid": EMPTY_GRID}]}, "zone_detection"),
+        ({"exit_grid": EMPTY_GRID}, "zone_detection"),
+        ({"ai_person_detection": False}, "zone_detection"),
+        ({"fall_sensitivity": "high"}, "fall_detection"),
+        ({"ceiling_height": "2.6m"}, "fall_detection"),
+        ({"ceiling_height": "2.6m"}, "sleep"),
+        ({"bed": {}}, "sleep"),
+    ],
+)
+def test_options_belong_to_a_mode(
+    aqara_fp2: ModuleType, options: ConfigType, mode: str
+) -> None:
+    (key,) = options
+    aqara_fp2.CONFIG_SCHEMA({"mode": mode, **options})
+    for other in set(aqara_fp2.MODES) - set(aqara_fp2.MODE_OPTIONS[key]):
+        with pytest.raises(cv.Invalid, match=key):
+            aqara_fp2.CONFIG_SCHEMA({"mode": other, **options})
+
+
+def test_mode_distances(schema: Callable[[ConfigType], ConfigType]) -> None:
+    config = schema({"mode": "sleep", "ceiling_height": "2.6m", "bed": {}})
+    assert config["ceiling_height"] == 260
+    bed = config["bed"]
+    assert (bed["width"], bed["length"]) == (200, 200)
+    assert bed["position"].enum_value == 0
+    with pytest.raises(cv.Invalid):
+        schema({"mode": "sleep", "bed": {"width": "5m"}})
+    with pytest.raises(cv.Invalid):
+        schema({"mode": "sleep", "ceiling_height": "1m"})
+
+
+@pytest.mark.usefixtures("aqara_fp2")
+@pytest.mark.parametrize(
+    ("platform", "key", "mode"),
+    [
+        ("binary_sensor", "fall", "fall_detection"),
+        ("sensor", "heart_rate", "sleep"),
+        ("sensor", "breathing_rate", "sleep"),
+        ("text_sensor", "sleep_state", "sleep"),
+        ("text_sensor", "target_1", "zone_detection"),
+        ("number", "interference_area", "zone_detection"),
+    ],
+)
+def test_entities_belong_to_a_mode(platform: str, key: str, mode: str) -> None:
+    module = importlib.import_module(f"components.aqara_fp2.{platform}")
+    for candidate in ("zone_detection", "fall_detection", "sleep"):
+        full_config = {"aqara_fp2": {"mode": candidate}}
+        if candidate == mode:
+            _final_validate(module, full_config, {key: {}})
+        else:
+            with pytest.raises(cv.Invalid, match=key):
+                _final_validate(module, full_config, {key: {}})
+
+
+def test_invert_grid(aqara_fp2: ModuleType) -> None:
+    grid = aqara_fp2.parse_ascii_grid(grid_with((0, 0), (13, 13)))
+    inverted = aqara_fp2.invert_grid(grid)
+    assert sum(byte.bit_count() for byte in inverted) == 14 * 14 - 2
+    assert aqara_fp2.invert_grid(inverted) == grid
+
+
+def test_area_numbers_need_a_rectangle(aqara_fp2: ModuleType) -> None:
+    """The room is what the edge grid leaves free, so that has to be the rectangle."""
+    module = importlib.import_module("components.aqara_fp2.number")
+    corners = aqara_fp2.parse_ascii_grid(grid_with((0, 0), (13, 13)))
+    border = aqara_fp2.parse_ascii_grid(
+        grid_with(
+            *((r, c) for r in range(14) for c in range(14) if {r, c} & {0, 13}),
+        )
+    )
+    hub = {"exit_grid": corners, "edge_grid": border}
+    _final_validate(module, {"aqara_fp2": hub}, {"room_area": {}})
+    with pytest.raises(cv.Invalid, match="exit_grid has to be one"):
+        _final_validate(module, {"aqara_fp2": hub}, {"exit_area": {}})
+    hub = {"exit_grid": border, "edge_grid": corners}
+    with pytest.raises(cv.Invalid, match="leave a rectangle free"):
+        _final_validate(module, {"aqara_fp2": hub}, {"room_area": {}})

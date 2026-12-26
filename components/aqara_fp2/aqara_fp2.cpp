@@ -41,19 +41,46 @@ static constexpr uint32_t RX_BYTE_TIMEOUT_MS = 50;
 static constexpr const char *MOVEMENT_EVENT_TYPES[] = {"enter", "leave", nullptr,    nullptr,
                                                        nullptr, nullptr, "approach", "away"};
 static constexpr uint8_t MOVEMENT_LEAVE = 1;
+// Zone events of the DETECT_ZONE_MOTION report. ENTERED and LEFT follow the first two, after
+// the report of the zone's presence.
+static constexpr uint8_t ZONE_EVENT_ENTER = 0x01;
+static constexpr uint8_t ZONE_EVENT_LEAVE = 0x02;
+static constexpr uint8_t ZONE_EVENT_ENTERED = 0x04;
+static constexpr uint8_t ZONE_EVENT_LEFT = 0x08;
+// Somebody came near the zone, or went away from it, without being in it
+static constexpr uint8_t ZONE_EVENT_APPROACH = 0x10;
+static constexpr uint8_t ZONE_EVENT_AWAY = 0x20;
+// Postures in a location report; other values: unknown.
+static constexpr uint8_t POSTURE_SITTING = 1;
+static constexpr uint8_t POSTURE_STANDING = 2;
+// Sleep data: one record, sent about every 6 s while somebody is in the bed.
+static constexpr uint8_t SLEEP_RECORD_LEN = 12;
+static constexpr uint8_t SLEEP_CONFIDENT = 100;
+static constexpr uint32_t VITALS_TIMEOUT_MS = 60000;
+// After a mode change the radar restarts; it misses writes in the first seconds.
+static constexpr uint32_t MODE_RESTART_MS = 3000;
+// The radar stores the mode in flash: do not keep writing one it does not start in.
+static constexpr uint8_t MAX_MODE_SWITCHES = 3;
 // Value bytes of a report shown in the debug log (enough for every non-blob report).
 static constexpr size_t REPORT_LOG_BYTES = 8;
 
 // Configuration steps, see build_config_command_().
-static constexpr uint8_t ATTRIBUTE_STEPS = 15;
-static constexpr uint8_t GRID_STEPS = 3;
+static constexpr uint8_t ATTRIBUTE_STEPS = 22;
+static constexpr uint8_t GRID_STEPS = GRID_TYPE_COUNT;
+static constexpr AttrId GRID_ATTRIBUTES[GRID_TYPE_COUNT] = {AttrId::ATTR_ID_INTERFERENCE_MAP,
+                                                            AttrId::ATTR_ID_ENTRY_EXIT_MAP, AttrId::ATTR_ID_EDGE_MAP};
 static constexpr uint8_t ZONE_ACTIVATION_LIST_SIZE = 32;
 
-// A changed zone is sent this long after its last change: the corners are set one by one.
+// A changed zone or grid is sent this long after its last change: the corners are set one by one.
 static constexpr uint32_t ZONE_SETTLE_MS = 1000;
 
 PROGMEM_STRING_TABLE(MountingPositionStrings, "unknown", "wall", "left corner", "right corner");
 PROGMEM_STRING_TABLE(SensitivityStrings, "unknown", "low", "medium", "high");
+
+static const char *sleep_state_name(uint8_t state) {
+  static constexpr const char *NAMES[] = {"awake", "light", "deep"};
+  return state < std::size(NAMES) ? NAMES[state] : "unknown";
+}
 
 // Header checksum used by the transport: the low byte of ~(sum - 1) over the 7 header bytes.
 static uint8_t header_checksum(const uint8_t *header) {
@@ -117,7 +144,12 @@ void FP2Component::setup() {
   }
 #endif
 #ifdef USE_NUMBER
-  this->restore_zone_areas_();
+  for (auto &zone : this->zones_) {
+    zone.drawn.restore(zone.grid);
+  }
+  for (uint8_t type = 0; type < GRID_TYPE_COUNT; type++) {
+    this->grids_[type].drawn.restore(this->grids_[type].grid, type == GRID_TYPE_EDGE);
+  }
 #endif
   this->last_rx_ms_ = millis();
   this->setup_ms_ = this->last_rx_ms_;
@@ -164,15 +196,57 @@ void FP2Component::loop() {
 #ifdef USE_BINARY_SENSOR
   this->expire_motion_(now);
 #endif
-#ifdef USE_SENSOR
   if (this->targets_pending_ && now - this->targets_published_ms_ >= this->target_interval_ms_) {
     this->publish_targets_(now);
+  }
+#ifdef USE_SENSOR
+  if (this->vitals_known_ && now - this->vitals_ms_ > VITALS_TIMEOUT_MS) {
+    this->vitals_known_ = false;
+    this->heart_rate_sensor_.publish_state_unknown();
+    this->breathing_rate_sensor_.publish_state_unknown();
   }
 #endif
   this->process_commands_(now);
 }
 
 // --- Configuration -------------------------------------------------------------------------
+
+void FP2Component::handle_heartbeat_() {
+  // A heartbeat from before the boot reset is ignored: the reset would cut the configuration off.
+  if (this->config_state_ != ConfigState::CONFIG_STATE_WAIT_HEARTBEAT || this->reset_pending_) {
+    return;
+  }
+  const uint32_t now = App.get_loop_component_start_time();
+  if (this->mode_settling_ && now - this->mode_switched_ms_ < MODE_RESTART_MS) {
+    return;
+  }
+  this->mode_settling_ = false;
+
+  if (this->radar_mode_ == RadarMode::RADAR_MODE_UNKNOWN) {
+    // The radar reports its mode right after its first heartbeat. Zone detection is not worth waiting
+    // for: it is the usual mode, and part of the configuration.
+    if (this->mode_ != RadarMode::RADAR_MODE_ZONE_DETECTION && !this->mode_awaited_) {
+      this->mode_awaited_ = true;
+      return;
+    }
+    if (this->mode_ == RadarMode::RADAR_MODE_ZONE_DETECTION) {
+      this->start_configuration_();
+      return;
+    }
+  } else if (this->radar_mode_ == this->mode_) {
+    this->start_configuration_();
+    return;
+  }
+
+  if (this->mode_switches_ >= MAX_MODE_SWITCHES) {
+    this->status_set_warning(LOG_STR("Radar does not start in the configured mode"));
+    return;
+  }
+  ESP_LOGI(TAG, "Radar is in mode %u, switching to %u", static_cast<uint8_t>(this->radar_mode_),
+           static_cast<uint8_t>(this->mode_));
+  this->mode_switches_++;
+  this->config_state_ = ConfigState::CONFIG_STATE_SWITCHING_MODE;
+}
 
 void FP2Component::start_configuration_() {
   ESP_LOGD(TAG, "Radar heartbeat, sending configuration");
@@ -189,11 +263,18 @@ void FP2Component::start_configuration_() {
 #endif
 #ifdef USE_BINARY_SENSOR
   PUBLISH_STATE(this->presence_binary_sensor_, false);
-  this->set_motion_(this->motion_binary_sensor_, this->motion_timer_, false);
+  PUBLISH_STATE(this->fall_binary_sensor_, false);
+  if (this->mode_ != RadarMode::RADAR_MODE_SLEEP) {  // which has no movement reports
+    this->set_motion_(this->motion_binary_sensor_, this->motion_timer_, false);
+  }
   if (this->target_binary_sensor_ != nullptr && this->location_reporting_active_) {
     this->target_binary_sensor_->publish_state(false);
   }
 #endif
+  for (auto &grid : this->grids_) {
+    grid.changed = false;
+    grid.sending = grid.configured;
+  }
   for (auto &zone : this->zones_) {
     zone.changed = false;
     zone.sending = true;
@@ -201,17 +282,24 @@ void FP2Component::start_configuration_() {
   }
 }
 
-// Sends the zones that changed since the configuration, as the stock firmware does when a zone is
-// edited: the zone steps of the configuration, without a radar reset.
+// Sends the grids and zones that changed since the configuration, as the stock firmware does when one is
+// edited: those steps of the configuration, without a radar reset.
 void FP2Component::start_zone_update_(uint32_t now) {
   bool changed = false;
+  for (const auto &grid : this->grids_) {
+    changed |= grid.changed;
+  }
   for (const auto &zone : this->zones_) {
     changed |= zone.changed;
   }
   if (!changed || now - this->zones_changed_ms_ < ZONE_SETTLE_MS) {
     return;
   }
-  ESP_LOGD(TAG, "Sending changed zones");
+  ESP_LOGD(TAG, "Sending changed areas");
+  for (auto &grid : this->grids_) {
+    grid.sending = grid.changed;
+    grid.changed = false;
+  }
   for (auto &zone : this->zones_) {
     zone.sending = zone.changed;
     zone.changed = false;
@@ -220,7 +308,7 @@ void FP2Component::start_zone_update_(uint32_t now) {
     }
   }
   this->config_state_ = ConfigState::CONFIG_STATE_SENDING;
-  this->config_step_ = ATTRIBUTE_STEPS + GRID_STEPS;
+  this->config_step_ = ATTRIBUTE_STEPS;
 }
 
 // The state of a zone the radar just got: nobody seen yet, or unknown without an area.
@@ -245,82 +333,113 @@ uint8_t FP2Component::config_step_count_() const {
   return static_cast<uint8_t>(ATTRIBUTE_STEPS + GRID_STEPS + 3 * this->zones_.size() + 1);
 }
 
-// Fills `cmd` with configuration step `step`. Returns false for a step that does not apply (an
-// unconfigured grid), which is then skipped.
+// Attribute steps of the configuration, see build_config_command_().
+bool FP2Component::build_attribute_command_(uint8_t step, FP2Command &cmd) const {
+  const bool zones = this->mode_ == RadarMode::RADAR_MODE_ZONE_DETECTION;
+  const bool fall = this->mode_ == RadarMode::RADAR_MODE_FALL_DETECTION;
+  const bool sleep = this->mode_ == RadarMode::RADAR_MODE_SLEEP;
+  switch (step) {
+    // For every mode
+    case 0:
+      fill_uint8(cmd, AttrId::ATTR_ID_LEFT_RIGHT_REVERSE, DataType::DATA_TYPE_UINT8, this->left_right_reverse_ ? 2 : 0);
+      return true;
+    case 1:
+      fill_uint8(cmd, AttrId::ATTR_ID_WALL_CORNER_POS, DataType::DATA_TYPE_UINT8, this->mounting_position_);
+      return true;
+    case 2:
+      fill_uint8(cmd, AttrId::ATTR_ID_LOCATION_REPORT_ENABLE, DataType::DATA_TYPE_UINT8,
+                 this->location_reporting_active_ ? 1 : 0);
+      return true;
+    // While AI person detection is on, the radar uses the highest sensitivity and refuses another one:
+    // it is switched off before the sensitivity, and on after it.
+    case 3:
+      fill_uint8(cmd, AttrId::ATTR_ID_TARGET_TYPE_ENABLE, DataType::DATA_TYPE_BOOL, 0);
+      return zones && !this->ai_person_detection_;
+    case 4:
+      fill_uint8(cmd, AttrId::ATTR_ID_PRESENCE_DETECT_SENSITIVITY, DataType::DATA_TYPE_UINT8,
+                 this->presence_sensitivity_);
+      return !sleep;
+    case 5:
+      fill_uint8(cmd, AttrId::ATTR_ID_TARGET_TYPE_ENABLE, DataType::DATA_TYPE_BOOL, 1);
+      return zones && this->ai_person_detection_;
+    // Fall detection and sleep
+    case 6:
+      fill_uint8(cmd, AttrId::ATTR_ID_FALL_SENSITIVITY, DataType::DATA_TYPE_UINT8, this->fall_sensitivity_);
+      return fall;
+    case 7:
+      fill_uint16(cmd, AttrId::ATTR_ID_CEILING_HEIGHT, this->ceiling_height_);
+      return !zones && this->ceiling_height_ != 0;
+    case 8: {
+      uint8_t size[4];
+      put_be16(&size[0], this->bed_width_);
+      put_be16(&size[2], this->bed_length_);
+      fill_command(cmd, OpCode::OP_CODE_WRITE, AttrId::ATTR_ID_SLEEP_BED_SIZE, DataType::DATA_TYPE_UINT32, size,
+                   sizeof(size));
+      return sleep;
+    }
+    case 9:
+      fill_uint8(cmd, AttrId::ATTR_ID_SLEEP_BED_POSITION, DataType::DATA_TYPE_UINT8, this->bed_position_);
+      return sleep;
+    case 10:
+      fill_uint16(cmd, AttrId::ATTR_ID_MATTRESS_HEIGHT, this->mattress_height_);
+      return sleep && this->mattress_height_ != 0;
+    // Zone detection
+    case 11:
+      fill_uint8(cmd, AttrId::ATTR_ID_MONITOR_MODE, DataType::DATA_TYPE_UINT8, 0);
+      return zones;
+    case 12:
+      fill_uint8(cmd, AttrId::ATTR_ID_CLOSING_SETTING, DataType::DATA_TYPE_UINT8, 1);
+      return zones;
+    case 13:
+      fill_uint16(cmd, AttrId::ATTR_ID_ZONE_CLOSE_AWAY_ENABLE, 0x0001);
+      return zones;
+    case 14:
+      fill_uint8(cmd, AttrId::ATTR_ID_PEOPLE_COUNT_REPORT_ENABLE, DataType::DATA_TYPE_BOOL, 1);
+      return zones;
+    case 15:
+      fill_uint8(cmd, AttrId::ATTR_ID_PEOPLE_NUMBER_ENABLE, DataType::DATA_TYPE_BOOL, 1);
+      return zones;
+    case 16:
+      fill_uint8(cmd, AttrId::ATTR_ID_DWELL_TIME_ENABLE, DataType::DATA_TYPE_UINT8, 0);
+      return zones;
+    case 17:
+      fill_uint8(cmd, AttrId::ATTR_ID_WALK_DISTANCE_ENABLE, DataType::DATA_TYPE_UINT8, 0);
+      return zones;
+    // Steps 18 and 19 follow the stock firmware's start-up sequence; nothing here uses the
+    // thermal reports they enable (larger ones are acknowledged without being processed).
+    case 18:
+      fill_uint8(cmd, AttrId::ATTR_ID_THERMO_EN, DataType::DATA_TYPE_BOOL, 1);
+      return zones;
+    case 19:
+      fill_uint8(cmd, AttrId::ATTR_ID_THERMO_DATA, DataType::DATA_TYPE_UINT8, 1);
+      return zones;
+    case 20:
+      fill_uint8(cmd, AttrId::ATTR_ID_POSTURE_REPORT_ENABLE, DataType::DATA_TYPE_BOOL, 1);
+      return zones && this->posture_reporting_;
+    // The radar sends no presence or motion reports until the work mode is written; the stock
+    // firmware writes 3. The other modes are written before the configuration (handle_heartbeat_()).
+    default:
+      fill_uint8(cmd, AttrId::ATTR_ID_WORK_MODE, DataType::DATA_TYPE_UINT8,
+                 static_cast<uint8_t>(RadarMode::RADAR_MODE_ZONE_DETECTION));
+      return zones;
+  }
+}
+
+// Fills `cmd` with configuration step `step`. Returns false for a step that does not apply (another
+// mode, an unconfigured grid), which is then skipped.
 bool FP2Component::build_config_command_(uint8_t step, FP2Command &cmd) const {
   if (step < ATTRIBUTE_STEPS) {
-    switch (step) {
-      case 0:
-        fill_uint8(cmd, AttrId::ATTR_ID_MONITOR_MODE, DataType::DATA_TYPE_UINT8, 0);
-        break;
-      case 1:
-        fill_uint8(cmd, AttrId::ATTR_ID_LEFT_RIGHT_REVERSE, DataType::DATA_TYPE_UINT8,
-                   this->left_right_reverse_ ? 2 : 0);
-        break;
-      case 2:
-        fill_uint8(cmd, AttrId::ATTR_ID_PRESENCE_DETECT_SENSITIVITY, DataType::DATA_TYPE_UINT8,
-                   this->presence_sensitivity_);
-        break;
-      case 3:
-        fill_uint8(cmd, AttrId::ATTR_ID_CLOSING_SETTING, DataType::DATA_TYPE_UINT8, 1);
-        break;
-      case 4:
-        fill_uint16(cmd, AttrId::ATTR_ID_ZONE_CLOSE_AWAY_ENABLE, 0x0001);
-        break;
-      case 5:
-        fill_uint8(cmd, AttrId::ATTR_ID_PEOPLE_COUNT_REPORT_ENABLE, DataType::DATA_TYPE_BOOL, 1);
-        break;
-      case 6:
-        fill_uint8(cmd, AttrId::ATTR_ID_PEOPLE_NUMBER_ENABLE, DataType::DATA_TYPE_BOOL, 1);
-        break;
-      case 7:
-        fill_uint8(cmd, AttrId::ATTR_ID_TARGET_TYPE_ENABLE, DataType::DATA_TYPE_BOOL, 1);
-        break;
-      case 8:
-        fill_uint8(cmd, AttrId::ATTR_ID_WALL_CORNER_POS, DataType::DATA_TYPE_UINT8, this->mounting_position_);
-        break;
-      case 9:
-        fill_uint8(cmd, AttrId::ATTR_ID_DWELL_TIME_ENABLE, DataType::DATA_TYPE_UINT8, 0);
-        break;
-      case 10:
-        fill_uint8(cmd, AttrId::ATTR_ID_WALK_DISTANCE_ENABLE, DataType::DATA_TYPE_UINT8, 0);
-        break;
-      // Steps 11 and 12 follow the stock firmware's start-up sequence; nothing here uses the
-      // thermal reports they enable (larger ones are acknowledged without being processed).
-      case 11:
-        fill_uint8(cmd, AttrId::ATTR_ID_THERMO_EN, DataType::DATA_TYPE_BOOL, 1);
-        break;
-      case 12:
-        fill_uint8(cmd, AttrId::ATTR_ID_THERMO_DATA, DataType::DATA_TYPE_UINT8, 1);
-        break;
-      case 13:
-        fill_uint8(cmd, AttrId::ATTR_ID_LOCATION_REPORT_ENABLE, DataType::DATA_TYPE_UINT8,
-                   this->location_reporting_active_ ? 1 : 0);
-        break;
-      // The radar sends no presence or motion reports until the work mode is written; the stock
-      // firmware writes 3.
-      default:
-        fill_uint8(cmd, AttrId::ATTR_ID_WORK_MODE, DataType::DATA_TYPE_UINT8, 3);
-        break;
-    }
-    return true;
+    return this->build_attribute_command_(step, cmd);
+  }
+  if (this->mode_ != RadarMode::RADAR_MODE_ZONE_DETECTION) {
+    return false;  // no grids and zones
   }
   step -= ATTRIBUTE_STEPS;
 
   if (step < GRID_STEPS) {
-    if (step == 0 && this->has_interference_grid_) {
-      fill_blob(cmd, AttrId::ATTR_ID_INTERFERENCE_MAP, this->interference_grid_.data(), GRID_SIZE);
-      return true;
-    }
-    if (step == 1 && this->has_exit_grid_) {
-      fill_blob(cmd, AttrId::ATTR_ID_ENTRY_EXIT_MAP, this->exit_grid_.data(), GRID_SIZE);
-      return true;
-    }
-    if (step == 2 && this->has_edge_grid_) {
-      fill_blob(cmd, AttrId::ATTR_ID_EDGE_MAP, this->edge_grid_.data(), GRID_SIZE);
-      return true;
-    }
-    return false;
+    const LabelGrid &grid = this->grids_[step];
+    fill_blob(cmd, GRID_ATTRIBUTES[step], grid.grid.data(), GRID_SIZE);
+    return grid.sending;
   }
   step -= GRID_STEPS;
 
@@ -404,6 +523,14 @@ void FP2Component::process_commands_(uint32_t now) {
     return;
   }
 
+  if (this->config_state_ == ConfigState::CONFIG_STATE_SWITCHING_MODE) {
+    fill_uint8(this->inflight_, AttrId::ATTR_ID_WORK_MODE, DataType::DATA_TYPE_UINT8,
+               static_cast<uint8_t>(this->mode_));
+    this->inflight_is_config_ = true;
+    this->inflight_sends_ = 0;
+    this->send_inflight_(now);
+    return;
+  }
   if (this->config_state_ == ConfigState::CONFIG_STATE_DONE) {
     this->start_zone_update_(now);
   }
@@ -470,13 +597,51 @@ void FP2Component::command_failed_() {
     this->status_set_warning(LOG_STR("Radar configuration failed, retrying on next heartbeat"));
   } else {
     this->status_set_warning(LOG_STR("Radar did not acknowledge a command"));
-    if (this->inflight_.attr_id == AttrId::ATTR_ID_LOCATION_REPORT_ENABLE) {
-      this->revert_location_reporting_();
-    } else if (this->inflight_.attr_id == AttrId::ATTR_ID_PRESENCE_DETECT_SENSITIVITY) {
-      this->revert_sensitivity_(0, this->inflight_.data[3]);
-    } else if (this->inflight_.attr_id == AttrId::ATTR_ID_ZONE_SENSITIVITY) {
-      this->revert_sensitivity_(this->inflight_.data[3], this->inflight_.data[4]);
+    this->revert_inflight_();
+  }
+}
+
+void FP2Component::revert_inflight_() {
+  if (this->inflight_.attr_id == AttrId::ATTR_ID_LOCATION_REPORT_ENABLE) {
+    this->revert_location_reporting_();
+  } else if (this->inflight_.attr_id == AttrId::ATTR_ID_PRESENCE_DETECT_SENSITIVITY) {
+    this->revert_sensitivity_(0, this->inflight_.data[3]);
+  } else if (this->inflight_.attr_id == AttrId::ATTR_ID_ZONE_SENSITIVITY) {
+    this->revert_sensitivity_(this->inflight_.data[3], this->inflight_.data[4]);
+  }
+}
+
+// The radar answered the write in `inflight_`.
+void FP2Component::write_acknowledged_(bool accepted) {
+  this->inflight_active_ = false;
+  const AttrId attr_id = this->inflight_.attr_id;
+  if (!accepted) {
+    const auto id = static_cast<uint16_t>(attr_id);
+    if (this->inflight_is_config_) {
+      // Some radar firmware refuses settings that others take; the rest still applies
+      ESP_LOGD(TAG, "Radar refused 0x%04X", id);
+    } else {
+      ESP_LOGW(TAG, "Radar refused 0x%04X", id);
+      this->revert_inflight_();
     }
+  } else if (attr_id == AttrId::ATTR_ID_LOCATION_REPORT_ENABLE) {
+    this->location_reporting_confirmed_ = this->inflight_.data[3] != 0;
+  } else if (attr_id == AttrId::ATTR_ID_PRESENCE_DETECT_SENSITIVITY) {
+    this->confirmed_sensitivity_(0) = this->inflight_.data[3];
+  } else if (attr_id == AttrId::ATTR_ID_ZONE_SENSITIVITY) {
+    this->confirmed_sensitivity_(this->inflight_.data[3]) = this->inflight_.data[4];
+  }
+  if (this->config_state_ == ConfigState::CONFIG_STATE_SWITCHING_MODE && attr_id == AttrId::ATTR_ID_WORK_MODE) {
+    // The radar restarts now and is configured on a later heartbeat
+    if (accepted) {
+      this->radar_mode_ = this->mode_;
+    }
+    this->mode_settling_ = true;
+    this->mode_switched_ms_ = App.get_loop_component_start_time();
+    this->config_state_ = ConfigState::CONFIG_STATE_WAIT_HEARTBEAT;
+  }
+  if (!this->inflight_is_config_ && this->config_state_ == ConfigState::CONFIG_STATE_DONE) {
+    this->status_clear_warning();
   }
 }
 
@@ -553,14 +718,16 @@ void FP2Component::revert_sensitivity_(uint8_t zone_id, uint8_t rejected) {
 
 // --- Zone areas -----------------------------------------------------------------------------
 
-bool FP2Zone::is_empty() const {
-  return std::all_of(this->grid.begin(), this->grid.end(), [](uint8_t cells) { return cells == 0; });
+static bool is_empty_grid(const GridMap &grid) {
+  return std::all_of(grid.begin(), grid.end(), [](uint8_t cells) { return cells == 0; });
 }
+
+bool FP2Zone::is_empty() const { return is_empty_grid(this->grid); }
 
 #ifdef USE_NUMBER
 bool ZoneArea::is_valid() const { return std::max({this->x1, this->y1, this->x2, this->y2}) <= GRID_CELLS; }
 
-GridMap ZoneArea::to_grid() const {
+GridMap ZoneArea::to_grid(bool outside) const {
   GridMap grid{};
   if (std::min({this->x1, this->y1, this->x2, this->y2}) == 0) {
     return grid;
@@ -572,15 +739,23 @@ GridMap ZoneArea::to_grid() const {
   for (uint8_t y = std::min(this->y1, this->y2); y <= std::max(this->y1, this->y2); y++) {
     put_be16(&grid[(y - 1) * 2], columns);
   }
+  if (outside) {
+    for (auto &cells : grid) {
+      cells = ~cells;
+    }
+  }
   return grid;
 }
 
-ZoneArea ZoneArea::from_grid(const GridMap &grid) {
+ZoneArea ZoneArea::from_grid(const GridMap &grid, bool outside) {
   ZoneArea area{};
+  if (is_empty_grid(grid)) {
+    return area;
+  }
   for (uint8_t y = 1; y <= GRID_CELLS; y++) {
     const uint16_t columns = encode_uint16(grid[(y - 1) * 2], grid[(y - 1) * 2 + 1]);
     for (uint8_t x = 1; x <= GRID_CELLS; x++) {
-      if ((columns & (1U << (16 - GRID_COL_OFFSET - x))) == 0) {
+      if (((columns & (1U << (16 - GRID_COL_OFFSET - x))) != 0) == outside) {
         continue;
       }
       area.x1 = area.x1 == 0 ? x : std::min(area.x1, x);
@@ -592,45 +767,53 @@ ZoneArea ZoneArea::from_grid(const GridMap &grid) {
   return area;
 }
 
-// A stored area replaces the configured grid.
-void FP2Component::restore_zone_areas_() {
-  for (auto &zone : this->zones_) {
-    const ZoneNumbers &numbers = zone.numbers;
-    if (numbers.x1 == nullptr) {
-      continue;
-    }
-    zone.area_pref = numbers.x1->make_entity_preference<ZoneArea>();
-    ZoneArea stored;
-    if (zone.area_pref.load(&stored) && stored.is_valid()) {
-      zone.area = stored;
-      zone.grid = stored.to_grid();
-    } else {
-      zone.area = ZoneArea::from_grid(zone.grid);
-    }
-    numbers.x1->publish_state(zone.area.x1);
-    numbers.y1->publish_state(zone.area.y1);
-    numbers.x2->publish_state(zone.area.x2);
-    numbers.y2->publish_state(zone.area.y2);
+void DrawnArea::restore(GridMap &grid, bool outside) {
+  if (this->numbers.x1 == nullptr) {
+    return;
   }
+  this->pref = this->numbers.x1->make_entity_preference<ZoneArea>();
+  ZoneArea stored;
+  if (this->pref.load(&stored) && stored.is_valid()) {
+    this->area = stored;
+    grid = stored.to_grid(outside);
+  } else {
+    this->area = ZoneArea::from_grid(grid, outside);
+  }
+  this->numbers.x1->publish_state(this->area.x1);
+  this->numbers.y1->publish_state(this->area.y1);
+  this->numbers.x2->publish_state(this->area.x2);
+  this->numbers.y2->publish_state(this->area.y2);
+}
+
+bool DrawnArea::update(GridMap &grid, bool outside) {
+  auto cell = [](const number::Number *corner) { return static_cast<uint8_t>(std::lround(corner->state)); };
+  const ZoneArea drawn{cell(this->numbers.x1), cell(this->numbers.y1), cell(this->numbers.x2), cell(this->numbers.y2)};
+  if (drawn == this->area) {
+    return false;
+  }
+  this->area = drawn;
+  this->pref.save(&drawn);
+  const GridMap cells = drawn.to_grid(outside);
+  if (cells == grid) {
+    return false;  // still incomplete
+  }
+  grid = cells;
+  return true;
 }
 
 void FP2Component::update_zone_area(uint8_t zone) {
   FP2Zone &target = this->zones_[zone];
-  auto cell = [](const number::Number *corner) { return static_cast<uint8_t>(std::lround(corner->state)); };
-  const ZoneArea area{cell(target.numbers.x1), cell(target.numbers.y1), cell(target.numbers.x2),
-                      cell(target.numbers.y2)};
-  if (area == target.area) {
-    return;
-  }
-  target.area = area;
-  target.area_pref.save(&area);
-  const GridMap grid = area.to_grid();
-  if (grid == target.grid) {
-    return;  // still incomplete
-  }
-  target.grid = grid;
   // While waiting for a heartbeat it is sent with the configuration.
-  if (this->config_state_ != ConfigState::CONFIG_STATE_WAIT_HEARTBEAT) {
+  if (target.drawn.update(target.grid) && this->config_state_ != ConfigState::CONFIG_STATE_WAIT_HEARTBEAT) {
+    target.changed = true;
+    this->zones_changed_ms_ = App.get_loop_component_start_time();
+  }
+}
+
+void FP2Component::update_grid_area(uint8_t type) {
+  LabelGrid &target = this->grids_[type];
+  if (target.drawn.update(target.grid, type == GRID_TYPE_EDGE) &&
+      this->config_state_ != ConfigState::CONFIG_STATE_WAIT_HEARTBEAT) {
     target.changed = true;
     this->zones_changed_ms_ = App.get_loop_component_start_time();
   }
@@ -642,11 +825,44 @@ void FP2Component::update_zone_area(uint8_t zone) {
 void FP2Component::restart_radar() {
   ESP_LOGI(TAG, "Restarting radar");
   this->reset_pending_ = false;
+  this->mode_switches_ = 0;
   this->forget_radar_state_();
   this->rx_state_ = RxState::RX_STATE_SYNC;
   this->last_rx_ms_ = App.get_loop_component_start_time();
   this->radar_lost_ = false;
   this->perform_reset_();
+}
+
+void FP2Component::reset_presence() {
+  // Before the configuration nobody is tracked
+  if (this->config_state_ != ConfigState::CONFIG_STATE_DONE) {
+    ESP_LOGW(TAG, "Presence not reset: the radar is not configured");
+    return;
+  }
+  ESP_LOGI(TAG, "Resetting presence");
+  const uint8_t value = 1;
+  this->enqueue_write_(AttrId::ATTR_ID_RESET_PRESENCE, DataType::DATA_TYPE_BOOL, &value, 1);
+}
+
+// The radar reports its mode when it starts.
+void FP2Component::handle_work_mode_(RadarMode mode) {
+  const RadarMode previous = this->radar_mode_;
+  this->radar_mode_ = mode;
+  if (mode == this->mode_) {
+    this->mode_switches_ = 0;
+    if (previous == mode) {
+      this->check_radar_restart_();
+      return;
+    }
+    if (previous != RadarMode::RADAR_MODE_UNKNOWN || this->config_step_ < ATTRIBUTE_STEPS) {
+      return;
+    }
+  }
+  if (this->config_state_ == ConfigState::CONFIG_STATE_SENDING ||
+      this->config_state_ == ConfigState::CONFIG_STATE_DONE) {
+    ESP_LOGI(TAG, "Radar started in mode %u, reconfiguring on next heartbeat", static_cast<uint8_t>(mode));
+    this->forget_radar_state_();
+  }
 }
 
 void FP2Component::forget_radar_state_() {
@@ -679,7 +895,7 @@ void FP2Component::check_radar_timeout_(uint32_t now) {
 
 void FP2Component::publish_unknown_states_() {
 #ifdef USE_BINARY_SENSOR
-  for (auto *sens : {this->presence_binary_sensor_, this->motion_binary_sensor_}) {
+  for (auto *sens : {this->presence_binary_sensor_, this->motion_binary_sensor_, this->fall_binary_sensor_}) {
     if (sens != nullptr) {
       sens->invalidate_state();
     }
@@ -698,18 +914,28 @@ void FP2Component::publish_unknown_states_() {
 #ifdef USE_SENSOR
   this->radar_temperature_sensor_.publish_state_unknown();
 #endif
+  this->publish_sleep_unknown_();
   this->publish_location_unknown_();
 }
 
-void FP2Component::publish_location_unknown_() {
+void FP2Component::publish_sleep_unknown_() {
+  this->vitals_known_ = false;
 #ifdef USE_SENSOR
-  this->targets_pending_ = false;
-  for (uint8_t i = 0; i < MAX_TARGETS; i++) {
-    this->target_x_sensors_[i].publish_state_unknown();
-    this->target_y_sensors_[i].publish_state_unknown();
-    this->target_z_sensors_[i].publish_state_unknown();
-    this->target_speed_sensors_[i].publish_state_unknown();
+  this->heart_rate_sensor_.publish_state_unknown();
+  this->breathing_rate_sensor_.publish_state_unknown();
+#endif
+#ifdef USE_TEXT_SENSOR
+  // Text sensors have no unknown state
+  if (this->sleep_state_text_sensor_ != nullptr && this->sleep_state_text_sensor_->state != "none") {
+    this->sleep_state_text_sensor_->publish_state("none");
   }
+#endif
+}
+
+void FP2Component::publish_location_unknown_() {
+  this->target_records_ = 0;
+  this->publish_targets_(App.get_loop_component_start_time());
+#ifdef USE_SENSOR
   this->target_count_sensor_.publish_state_unknown();
 #endif
 #ifdef USE_BINARY_SENSOR
@@ -804,17 +1030,8 @@ void FP2Component::handle_frame_(OpCode op, AttrId attr_id) {
   switch (op) {
     case OpCode::OP_CODE_ACK:
       if (this->inflight_active_ && this->inflight_.attr_id == attr_id) {
-        this->inflight_active_ = false;
-        if (attr_id == AttrId::ATTR_ID_LOCATION_REPORT_ENABLE) {
-          this->location_reporting_confirmed_ = this->inflight_.data[3] != 0;
-        } else if (attr_id == AttrId::ATTR_ID_PRESENCE_DETECT_SENSITIVITY) {
-          this->confirmed_sensitivity_(0) = this->inflight_.data[3];
-        } else if (attr_id == AttrId::ATTR_ID_ZONE_SENSITIVITY) {
-          this->confirmed_sensitivity_(this->inflight_.data[3]) = this->inflight_.data[4];
-        }
-        if (!this->inflight_is_config_ && this->config_state_ == ConfigState::CONFIG_STATE_DONE) {
-          this->status_clear_warning();
-        }
+        // Payload: [attr 2][type 0x00][status], status 0 = accepted
+        this->write_acknowledged_(this->rx_len_ < 4 || this->rx_payload_[3] == 0);
       }
       return;
     case OpCode::OP_CODE_REPORT:
@@ -837,10 +1054,7 @@ void FP2Component::handle_report_(AttrId attr_id) {
 
   // Every report except the heartbeat must be acknowledged.
   if (attr_id == AttrId::ATTR_ID_RADAR_SW_VERSION) {
-    // A heartbeat from before the boot reset is ignored: the reset would cut the configuration off.
-    if (this->config_state_ == ConfigState::CONFIG_STATE_WAIT_HEARTBEAT && !this->reset_pending_) {
-      this->start_configuration_();
-    }
+    this->handle_heartbeat_();
 #ifdef USE_TEXT_SENSOR
     if (this->radar_version_text_sensor_ != nullptr && len == 4 && payload[2] == 0x00) {
       char buf[4];
@@ -872,29 +1086,46 @@ void FP2Component::handle_report_(AttrId attr_id) {
         }
       }
       return;
-    case AttrId::ATTR_ID_ZONE_PRESENCE:
-    case AttrId::ATTR_ID_DETECT_ZONE_MOTION: {
-      // Payload: [attr 2][type 0x01][zone id][state]. Zone motion states are event flags that are
-      // not decoded yet: any of them counts as motion.
-      if (len < 5 || payload[2] != 0x01 || payload[3] == 0 || payload[3] > this->zones_.size()) {
-        return;
-      }
-      FP2Zone &zone = this->zones_[payload[3] - 1];
-      if (zone.is_empty()) {
-        return;
-      }
-      const bool state = payload[4] != 0;
-      if (attr_id == AttrId::ATTR_ID_DETECT_ZONE_MOTION) {
-        this->set_motion_(zone.motion, zone.motion_timer, state);
-        return;
-      }
-      PUBLISH_STATE(zone.presence, state);
-      if (!state) {
-        this->set_motion_(zone.motion, zone.motion_timer, false);
+    case AttrId::ATTR_ID_SLEEP_PRESENCE:
+      if (len == 4 && payload[2] == 0x00) {
+        const bool in_bed = payload[3] != 0;
+        PUBLISH_STATE(this->presence_binary_sensor_, in_bed);
+        if (!in_bed) {
+          this->publish_sleep_unknown_();
+        }
       }
       return;
-    }
+    case AttrId::ATTR_ID_FALL_DETECT:
+      if (len == 4 && payload[2] == 0x00) {
+        PUBLISH_STATE(this->fall_binary_sensor_, payload[3] != 0);
+      }
+      return;
 #endif
+#ifdef USE_TEXT_SENSOR
+    case AttrId::ATTR_ID_SLEEP_STATE:
+      if (len == 4 && payload[2] == 0x00 && this->sleep_state_text_sensor_ != nullptr) {
+        this->sleep_state_text_sensor_->publish_state(sleep_state_name(payload[3]));
+      }
+      return;
+#endif
+    case AttrId::ATTR_ID_SLEEP_DATA:
+      // Payload: [attr 2][type 0x06][blob len 2][record 12]
+      if (len == 5 + SLEEP_RECORD_LEN && payload[2] == 0x06) {
+        this->handle_sleep_data_(payload + 5);
+      }
+      return;
+    case AttrId::ATTR_ID_WORK_MODE:
+      if (len == 4 && payload[2] == 0x00) {
+        this->handle_work_mode_(static_cast<RadarMode>(payload[3]));
+      }
+      return;
+    case AttrId::ATTR_ID_ZONE_PRESENCE:
+    case AttrId::ATTR_ID_DETECT_ZONE_MOTION:
+      // Payload: [attr 2][type 0x01][zone id][state]
+      if (len >= 5 && payload[2] == 0x01) {
+        this->handle_zone_report_(attr_id, payload[3], payload[4]);
+      }
+      return;
     case AttrId::ATTR_ID_MOTION_DETECT:
       if (len == 4 && payload[2] == 0x00) {
         this->handle_movement_(payload[3]);
@@ -916,6 +1147,75 @@ void FP2Component::handle_report_(AttrId attr_id) {
   }
 }
 
+void FP2Component::handle_zone_report_(AttrId attr_id, uint8_t zone_id, uint8_t state) {
+  if (zone_id == 0 || zone_id > this->zones_.size()) {
+    return;
+  }
+  FP2Zone &zone = this->zones_[zone_id - 1];
+  if (zone.is_empty()) {
+    return;
+  }
+  if (attr_id == AttrId::ATTR_ID_ZONE_PRESENCE) {
+#ifdef USE_BINARY_SENSOR
+    PUBLISH_STATE(zone.presence, state != 0);
+    if (state == 0) {
+      this->set_motion_(zone.motion, zone.motion_timer, false);
+    }
+#endif
+    return;
+  }
+
+  const char *event_type = nullptr;
+  switch (state) {
+    case ZONE_EVENT_ENTER:
+      event_type = "enter";
+      break;
+    case ZONE_EVENT_LEAVE:
+      event_type = "leave";
+      break;
+    case ZONE_EVENT_APPROACH:
+      event_type = "approach";
+      break;
+    case ZONE_EVENT_AWAY:
+      event_type = "away";
+      break;
+    default:
+      break;
+  }
+#ifdef USE_EVENT
+  if (zone.movement != nullptr && event_type != nullptr) {
+    zone.movement->trigger(event_type);
+  }
+#endif
+#ifdef USE_BINARY_SENSOR
+  // Approach and away are about somebody outside the zone
+  if (state == ZONE_EVENT_ENTER || state == ZONE_EVENT_ENTERED) {
+    this->set_motion_(zone.motion, zone.motion_timer, true);
+  } else if (state == ZONE_EVENT_LEAVE || state == ZONE_EVENT_LEFT) {
+    this->set_motion_(zone.motion, zone.motion_timer, false);
+  }
+#endif
+}
+
+// Record: slot, 0, 0, heart rate, 0, its confidence, breathing rate, 0, its confidence, state, stage, event.
+// The radar fills in 70 and 15 per minute until it measures a rate; only full confidence is a reading.
+void FP2Component::handle_sleep_data_(const uint8_t *data) {
+#ifdef USE_SENSOR
+  auto publish = [](sensor::SensorWithDedup<uint8_t> &sens, uint8_t rate, uint8_t confidence) {
+    if (rate != 0 && confidence == SLEEP_CONFIDENT) {
+      sens.publish_state_if_not_dup(rate);
+    } else {
+      sens.publish_state_unknown();
+    }
+  };
+  const bool somebody = data[11] != 0;
+  publish(this->heart_rate_sensor_, somebody ? data[3] : 0, data[5]);
+  publish(this->breathing_rate_sensor_, somebody ? data[6] : 0, data[8]);
+  this->vitals_known_ = true;
+  this->vitals_ms_ = App.get_loop_component_start_time();
+#endif
+}
+
 void FP2Component::handle_location_report_() {
   if (!this->location_reporting_active_) {
     return;
@@ -927,16 +1227,17 @@ void FP2Component::handle_location_report_() {
   }
   const uint8_t count = std::min(payload[5], MAX_TARGETS);
 
-#ifdef USE_SENSOR
   uint8_t records = 0;
   for (uint16_t offset = 6; records < count && offset + TARGET_RECORD_LEN <= this->rx_len_;
        offset += TARGET_RECORD_LEN) {
-    // Record layout: id(1) x(2) y(2) z(2) velocity(2) snr(2) classifier(1) posture(1) active(1).
+    // Record layout: slot(1) x(2) y(2) z(2) speed(2) snr(2) classification(1) posture(1) zone(1).
     const uint8_t *record = payload + offset;
     this->targets_[records++] = {static_cast<int16_t>(encode_uint16(record[1], record[2])),
                                  static_cast<int16_t>(encode_uint16(record[3], record[4])),
                                  static_cast<int16_t>(encode_uint16(record[5], record[6])),
-                                 static_cast<int16_t>(encode_uint16(record[7], record[8]))};
+                                 static_cast<int16_t>(encode_uint16(record[7], record[8])),
+                                 record[11],
+                                 record[12]};
   }
   // A target that appears or disappears is published at once; positions wait for the interval.
   const uint32_t now = App.get_loop_component_start_time();
@@ -947,6 +1248,7 @@ void FP2Component::handle_location_report_() {
   } else {
     this->targets_pending_ = true;  // loop() publishes the last position
   }
+#ifdef USE_SENSOR
   this->target_count_sensor_.publish_state_if_not_dup(count);
 #endif
 #ifdef USE_BINARY_SENSOR
@@ -954,22 +1256,49 @@ void FP2Component::handle_location_report_() {
 #endif
 }
 
-#ifdef USE_SENSOR
 void FP2Component::publish_targets_(uint32_t now) {
   this->targets_pending_ = false;
   this->targets_published_ms_ = now;
+#ifdef USE_TEXT_SENSOR
+  this->publish_postures_();
+#endif
+#ifdef USE_SENSOR
   for (uint8_t i = 0; i < MAX_TARGETS; i++) {
     if (i < this->target_records_) {
-      const TargetPosition &target = this->targets_[i];
+      const Target &target = this->targets_[i];
       this->target_x_sensors_[i].publish_state_if_not_dup(target.x);
       this->target_y_sensors_[i].publish_state_if_not_dup(target.y);
       this->target_z_sensors_[i].publish_state_if_not_dup(target.z);
       this->target_speed_sensors_[i].publish_state_if_not_dup(target.speed);
+      this->target_classification_sensors_[i].publish_state_if_not_dup(target.classification);
     } else {
       this->target_x_sensors_[i].publish_state_unknown();
       this->target_y_sensors_[i].publish_state_unknown();
       this->target_z_sensors_[i].publish_state_unknown();
       this->target_speed_sensors_[i].publish_state_unknown();
+      this->target_classification_sensors_[i].publish_state_unknown();
+    }
+  }
+#endif
+}
+
+#ifdef USE_TEXT_SENSOR
+void FP2Component::publish_postures_() {
+  for (uint8_t i = 0; i < MAX_TARGETS; i++) {
+    text_sensor::TextSensor *sens = this->target_posture_text_sensors_[i];
+    if (sens == nullptr) {
+      continue;
+    }
+    const char *posture = "none";  // no target, or not known
+    if (i < this->target_records_) {
+      if (this->targets_[i].posture == POSTURE_SITTING) {
+        posture = "sitting";
+      } else if (this->targets_[i].posture == POSTURE_STANDING) {
+        posture = "standing";
+      }
+    }
+    if (!sens->has_state() || sens->state != posture) {
+      sens->publish_state(posture);
     }
   }
 }
@@ -1062,15 +1391,45 @@ void FP2Component::set_location_reporting_enabled(bool enabled) {
   }
 }
 
+static const LogString *mode_name(RadarMode mode) {
+  switch (mode) {
+    case RadarMode::RADAR_MODE_FALL_DETECTION:
+      return LOG_STR("fall detection");
+    case RadarMode::RADAR_MODE_SLEEP:
+      return LOG_STR("sleep");
+    default:
+      return LOG_STR("zone detection");
+  }
+}
+
+#ifdef USE_NUMBER
+static void log_numbers(const ZoneNumbers &numbers) {
+  LOG_NUMBER("    ", "X1", numbers.x1);
+  LOG_NUMBER("    ", "Y1", numbers.y1);
+  LOG_NUMBER("    ", "X2", numbers.x2);
+  LOG_NUMBER("    ", "Y2", numbers.y2);
+}
+#endif
+
+#ifdef USE_EVENT
+static void log_event(const char *prefix, const event::Event *evt) {
+  if (evt != nullptr) {
+    ESP_LOGCONFIG(TAG, "%sMovement event: '%s'", prefix, LOG_STR_ARG(evt->get_log_name()));
+  }
+}
+#endif
+
 void FP2Component::dump_config() {
   ESP_LOGCONFIG(TAG,
                 "Aqara FP2:\n"
+                "  Mode: %s\n"
                 "  Mounting position: %s\n"
                 "  Left/right reverse: %s\n"
                 "  Presence sensitivity: %s\n"
                 "  Target update interval: %" PRIu32 " ms\n"
                 "  Radar timeout: %" PRIu32 " ms\n"
                 "  Motion timeout: %" PRIu32 " ms",
+                LOG_STR_ARG(mode_name(this->mode_)),
                 LOG_STR_ARG(MountingPositionStrings::get_log_str(this->mounting_position_, 0)),
                 YESNO(this->left_right_reverse_),
                 LOG_STR_ARG(SensitivityStrings::get_log_str(this->presence_sensitivity_, 0)), this->target_interval_ms_,
@@ -1088,34 +1447,45 @@ void FP2Component::dump_config() {
     LOG_SELECT("    ", "Sensitivity", zone.sensitivity_select);
 #endif
 #ifdef USE_NUMBER
-    LOG_NUMBER("    ", "X1", zone.numbers.x1);
-    LOG_NUMBER("    ", "Y1", zone.numbers.y1);
-    LOG_NUMBER("    ", "X2", zone.numbers.x2);
-    LOG_NUMBER("    ", "Y2", zone.numbers.y2);
+    log_numbers(zone.drawn.numbers);
+#endif
+#ifdef USE_EVENT
+    log_event("    ", zone.movement);
 #endif
   }
+#ifdef USE_NUMBER
+  for (const auto &grid : this->grids_) {
+    log_numbers(grid.drawn.numbers);
+  }
+#endif
 #ifdef USE_BINARY_SENSOR
   LOG_BINARY_SENSOR("  ", "Presence", this->presence_binary_sensor_);
   LOG_BINARY_SENSOR("  ", "Motion", this->motion_binary_sensor_);
   LOG_BINARY_SENSOR("  ", "Has target", this->target_binary_sensor_);
+  LOG_BINARY_SENSOR("  ", "Fall", this->fall_binary_sensor_);
 #endif
 #ifdef USE_SENSOR
   LOG_SENSOR_WITH_DEDUP("  ", "Target count", this->target_count_sensor_);
   LOG_SENSOR_WITH_DEDUP("  ", "Radar temperature", this->radar_temperature_sensor_);
+  LOG_SENSOR_WITH_DEDUP("  ", "Heart rate", this->heart_rate_sensor_);
+  LOG_SENSOR_WITH_DEDUP("  ", "Breathing rate", this->breathing_rate_sensor_);
   for (uint8_t i = 0; i < MAX_TARGETS; i++) {
     LOG_SENSOR_WITH_DEDUP("  ", "Target X", this->target_x_sensors_[i]);
     LOG_SENSOR_WITH_DEDUP("  ", "Target Y", this->target_y_sensors_[i]);
     LOG_SENSOR_WITH_DEDUP("  ", "Target Z", this->target_z_sensors_[i]);
     LOG_SENSOR_WITH_DEDUP("  ", "Target speed", this->target_speed_sensors_[i]);
+    LOG_SENSOR_WITH_DEDUP("  ", "Target classification", this->target_classification_sensors_[i]);
   }
 #endif
 #ifdef USE_TEXT_SENSOR
   LOG_TEXT_SENSOR("  ", "Radar version", this->radar_version_text_sensor_);
+  LOG_TEXT_SENSOR("  ", "Sleep state", this->sleep_state_text_sensor_);
+  for (auto *sens : this->target_posture_text_sensors_) {
+    LOG_TEXT_SENSOR("  ", "Target posture", sens);
+  }
 #endif
 #ifdef USE_EVENT
-  if (this->movement_event_ != nullptr) {
-    ESP_LOGCONFIG(TAG, "  Movement event: '%s'", LOG_STR_ARG(this->movement_event_->get_log_name()));
-  }
+  log_event("  ", this->movement_event_);
 #endif
 #ifdef USE_SELECT
   LOG_SELECT("  ", "Presence sensitivity", this->presence_sensitivity_select_);
@@ -1125,6 +1495,7 @@ void FP2Component::dump_config() {
 #endif
 #ifdef USE_BUTTON
   LOG_BUTTON("  ", "Restart radar", this->restart_radar_button_);
+  LOG_BUTTON("  ", "Reset presence", this->reset_presence_button_);
 #endif
 }
 
@@ -1155,6 +1526,8 @@ void SensitivitySelect::control(size_t index) {
 
 #ifdef USE_BUTTON
 void RestartRadarButton::press_action() { this->parent_->restart_radar(); }
+
+void ResetPresenceButton::press_action() { this->parent_->reset_presence(); }
 #endif
 
 #ifdef USE_SWITCH
