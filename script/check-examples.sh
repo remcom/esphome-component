@@ -25,6 +25,7 @@ repo = pathlib.Path(sys.argv[2])
 SECRETS = """\
 wifi_ssid: "MyNetwork"
 wifi_password: "MyPassword"
+fallback_ap_password: "MyFallbackPassword"
 api_encryption_key: "ZXNwaG9tZS1jb21wb25lbnQtZXhhbXBsZS1jaGVjayE="
 immich_api_key: "TestApiKey123"
 """

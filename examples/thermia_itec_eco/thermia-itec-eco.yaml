@@ -9,7 +9,8 @@
 # that never does.
 # Docs: docs/thermia_itec_eco.md
 #
-# Copy this file into your ESPHome config directory, put wifi_ssid, wifi_password and api_encryption_key
+# Copy this file into your ESPHome config directory, put wifi_ssid, wifi_password,
+# fallback_ap_password (8 characters or more) and api_encryption_key
 # in secrets.yaml, and install (ESPHome 2026.12 or newer).
 # =============================================================================
 
@@ -44,7 +45,8 @@ ota:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  ap:
+  ap:  # fallback hotspot when Wi-Fi is not available
+    password: !secret fallback_ap_password
 
 captive_portal:
 
