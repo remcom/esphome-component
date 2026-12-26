@@ -815,7 +815,7 @@ static uint32_t take_whole(float &rest) {
 
 // One sample of heat output and electrical power (NaN when not known), in W.
 void ThermiaItecEco::add_energy_(float heat, float power) {
-  const float hours = this->heat_interval_ms_ / HEAT_SAMPLES / 3600000.0f;
+  const float hours = static_cast<float>(this->heat_interval_ms_) / (HEAT_SAMPLES * 3600000.0f);
   this->heat_rest_ += heat * hours;
   if (const uint32_t heat_wh = take_whole(this->heat_rest_); heat_wh > 0) {
     this->energy_.heat_wh += heat_wh;
@@ -875,7 +875,8 @@ void ThermiaItecEco::publish_energy_() {
     return period.power_wh >= MIN_COP_WH ? static_cast<float>(period.heat_wh) / static_cast<float>(period.power_wh)
                                          : NAN;
   };
-  this->publish_sensor_(SENSOR_TYPE_HEAT_ENERGY, static_cast<float>(this->energy_.heat_wh / 100) / 10.0f);
+  const uint32_t tenths = this->energy_.heat_wh / 100;  // of a kWh
+  this->publish_sensor_(SENSOR_TYPE_HEAT_ENERGY, static_cast<float>(tenths) / 10.0f);
   // Two decimals: a longer value would be published at every update
   this->publish_sensor_(SENSOR_TYPE_COP_DAY, std::round(cop(this->energy_.day) * 100.0f) / 100.0f);
   this->publish_sensor_(SENSOR_TYPE_COP_SEASON, std::round(cop(this->energy_.season) * 100.0f) / 100.0f);

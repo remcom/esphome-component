@@ -1165,6 +1165,7 @@ void FP2Component::handle_zone_report_(AttrId attr_id, uint8_t zone_id, uint8_t 
     return;
   }
 
+#ifdef USE_EVENT
   const char *event_type = nullptr;
   switch (state) {
     case ZONE_EVENT_ENTER:
@@ -1182,7 +1183,6 @@ void FP2Component::handle_zone_report_(AttrId attr_id, uint8_t zone_id, uint8_t 
     default:
       break;
   }
-#ifdef USE_EVENT
   if (zone.movement != nullptr && event_type != nullptr) {
     zone.movement->trigger(event_type);
   }

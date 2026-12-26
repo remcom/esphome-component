@@ -6,9 +6,7 @@ import esphome.config_validation as cv
 from esphome.const import CONF_ID
 from esphome.types import ConfigType
 
-FakeTime = cg.esphome_ns.namespace("fake_time").class_(
-    "FakeTime", time_.RealTimeClock
-)
+FakeTime = cg.esphome_ns.namespace("fake_time").class_("FakeTime", time_.RealTimeClock)
 
 CONFIG_SCHEMA = time_.TIME_SCHEMA.extend(
     {
