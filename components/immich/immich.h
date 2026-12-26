@@ -7,6 +7,9 @@
 #include "esphome/core/defines.h"
 #include "esphome/core/helpers.h"
 
+#ifdef USE_IMMICH_ON_THIS_DAY
+#include "esphome/components/time/real_time_clock.h"
+#endif
 #ifdef USE_TEXT_SENSOR
 #include "esphome/components/text_sensor/text_sensor.h"
 #endif
@@ -45,6 +48,21 @@ class Immich : public PollingComponent, public Parented<http_request::HttpReques
   /// Each photo shows one of these people, picked at random
   void set_person_ids(std::initializer_list<const char *> person_ids) { this->person_ids_ = person_ids; }
   void set_favorites(bool favorites) { this->favorites_ = favorites; }
+  /// Only photos from this range, both ends included; empty = open. ISO 8601 times in UTC
+  void set_taken_range(const char *after, const char *before) {
+    this->taken_after_ = after;
+    this->taken_before_ = before;
+  }
+#ifdef USE_IMMICH_ON_THIS_DAY
+  /// Only photos taken on this day of the year, or up to `days` days from it, in the last `years` years.
+  /// With `fallback`, any photo when there are none.
+  void set_on_this_day(time::RealTimeClock *clock, uint8_t years, uint8_t days, bool fallback) {
+    this->clock_ = clock;
+    this->years_ = years;
+    this->days_ = days;
+    this->any_day_fallback_ = fallback;
+  }
+#endif
 #ifdef USE_TEXT_SENSOR
   void set_date_format(const char *format) { this->date_format_ = format; }
 #endif
@@ -70,6 +88,15 @@ class Immich : public PollingComponent, public Parented<http_request::HttpReques
   void finish_request_(bool ok);
   void show_asset_();
   std::string build_search_body_() const;
+  /// A photo was found, or the search for one given up
+  void reset_attempts_();
+  /// Whether another search may find a photo after one without a result
+  bool can_search_again_();
+#ifdef USE_IMMICH_ON_THIS_DAY
+  /// Picks the year of the next search. False when there is none left, and no fallback either.
+  bool pick_year_();
+  uint64_t years_left_() const;
+#endif
   /// The photo that was loading is on the image, or failed to load
   void on_image_done_(bool ok);
   bool wants_exif_() const;
@@ -85,6 +112,22 @@ class Immich : public PollingComponent, public Parented<http_request::HttpReques
   FixedVector<const char *> album_ids_;
   FixedVector<const char *> person_ids_;
   bool favorites_{false};
+  const char *taken_after_{""};
+  const char *taken_before_{""};
+#ifdef USE_IMMICH_ON_THIS_DAY
+  time::RealTimeClock *clock_{nullptr};
+  uint8_t years_{0};
+  uint8_t days_{0};
+  bool any_day_fallback_{true};
+  uint8_t years_ago_{0};  // of the search in flight; 0 = any day
+  // Bit n-1: n years ago
+  uint64_t tried_years_{0};  // for this photo
+  uint64_t empty_years_{0};  // no photos on day_
+  uint32_t day_{0};
+  // Range of the search, as taken_after_ and taken_before_ take them
+  char range_start_[25]{};
+  char range_end_[25]{};
+#endif
   // Set with set_album(); replaces album_ids_ unless empty
   std::string album_override_;
 #ifdef USE_TEXT_SENSOR

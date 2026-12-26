@@ -76,6 +76,9 @@ immich:
   url: http://immich.local:2283
   api_key: !secret immich_api_key
   album_id: 00000000-0000-4000-8000-000000000000
+  # Photos of this day in earlier years; needs a time component:
+  # on_this_day:
+  #   days: 3
   image_id: photo
   update_interval: 60s
 

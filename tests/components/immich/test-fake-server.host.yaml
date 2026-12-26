@@ -35,6 +35,8 @@ immich:
     - 9c5e2bd7-3b0f-4bb1-90b4-4a2e0e6a7b3d
     - 1d2c3b4a-5f6e-4a7b-8c9d-0e1f2a3b4c5d
   favorites: true
+  taken_after: 2020-01-01
+  taken_before: 2024-01-01
   image_id: slideshow_image
   update_interval: 3s
 

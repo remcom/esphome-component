@@ -1,10 +1,13 @@
 """Slideshow timing against a fake Immich server.
 
 Build:  esphome compile tests/components/immich/test-fake-server.host.yaml
+        esphome compile tests/components/immich/test-on-this-day.host.yaml
 Run:    pytest tests/immich/test_host_build.py --host-builds -v
 """
 
+import asyncio
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import struct
@@ -12,6 +15,7 @@ import threading
 import time
 from typing import Any
 
+from aioesphomeapi import APIClient
 import pytest
 
 SERVER_PORT = 5024
@@ -50,6 +54,7 @@ class FakeImmich(ThreadingHTTPServer):
         self.photos: list[float] = []
         self.bodies: list[dict] = []
         self.empty_albums: set[str] = set()
+        self.years: set[str] | None = None  # that have photos; None = all
         self.photo = bmp()
         self.program: Any = None
         super().__init__(("127.0.0.1", SERVER_PORT), Handler)
@@ -70,7 +75,10 @@ class Handler(BaseHTTPRequestHandler):
         assert self.path == "/api/search/random"
         self.server.searches.append(time.monotonic())
         self.server.bodies.append(body)
-        empty = self.server.empty_albums.issuperset(body["albumIds"])
+        albums = body.get("albumIds")
+        empty = albums is not None and self.server.empty_albums.issuperset(albums)
+        if self.server.years is not None and "takenAfter" in body:
+            empty = body["takenAfter"][:4] not in self.server.years
         self._answer("application/json", json.dumps([] if empty else [ASSET]).encode())
 
     def do_GET(self) -> None:
@@ -82,16 +90,27 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-@pytest.fixture
-def immich(start_host_program: Callable) -> Iterator[FakeImmich]:
+def _serve(start_host_program: Callable, device: str) -> Iterator[FakeImmich]:
     server = FakeImmich()
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    program = start_host_program("immich", "immich-fake-server-host")
-    program.wait_log(r"Immich", timeout=10)
-    server.program = program
-    yield server
-    server.shutdown()
-    server.server_close()
+    try:
+        server.program = start_host_program("immich", device)
+        server.program.wait_log(r"Immich", timeout=10)
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.fixture
+def immich(start_host_program: Callable) -> Iterator[FakeImmich]:
+    yield from _serve(start_host_program, "immich-fake-server-host")
+
+
+@pytest.fixture
+def on_this_day(start_host_program: Callable) -> Iterator[FakeImmich]:
+    """test-on-this-day.host.yaml: the last 4 years, one day before and after."""
+    yield from _serve(start_host_program, "immich-on-this-day-host")
 
 
 def test_every_photo_stays_for_the_update_interval(
@@ -136,6 +155,8 @@ def test_search_body(immich: FakeImmich, press_button: Callable) -> None:
         "size": 1,
         "type": "IMAGE",
         "isFavorite": True,
+        "takenAfter": "2020-01-01T00:00:00.000Z",
+        "takenBefore": "2023-12-31T23:59:59.999Z",
         "withExif": True,
         "withPeople": False,
     }
@@ -172,3 +193,63 @@ def test_next_image_while_loading_is_not_lost(
     immich.program.wait_log(r"Image still loading, showing the next one after it")
     time.sleep(3)
     assert len(immich.photos) == 2
+
+
+def set_date(year: int, month: int, day: int) -> None:
+    async def run() -> None:
+        client = APIClient("127.0.0.1", API_PORT, None)
+        await client.connect(login=True)
+        try:
+            entities, _ = await client.list_entities_services()
+            key = next(e.key for e in entities if e.name == "Clock")
+            noon = datetime(year, month, day, 12, tzinfo=UTC)
+            client.number_command(key, noon.timestamp())
+            await asyncio.sleep(0.2)
+        finally:
+            await client.disconnect()
+
+    asyncio.run(run())
+
+
+def test_on_this_day(on_this_day: FakeImmich, press_button: Callable) -> None:
+    """Tries every year once, and remembers which ones have no photos of this day."""
+    immich = on_this_day
+    immich.years = {"2024"}
+    set_date(2026, 7, 15)
+    for _ in range(3):
+        press_button(API_PORT, "Next image")
+        time.sleep(1)
+    assert len(immich.photos) == 3
+    ranges = [(b["takenAfter"], b["takenBefore"]) for b in immich.bodies]
+    # July 14 to 16 in Amsterdam, which is 2 hours ahead of UTC
+    assert ranges[-1] == ("2024-07-13T22:00:00.000Z", "2024-07-16T21:59:59.999Z")
+    others = [r[0][:4] for r in ranges if not r[0].startswith("2024")]
+    assert len(others) == len(set(others))
+    assert set(others) <= {"2022", "2023", "2025"}
+
+
+def test_on_this_day_falls_back_to_any_photo(
+    on_this_day: FakeImmich, press_button: Callable
+) -> None:
+    immich = on_this_day
+    # Without the time there is no "this day"
+    press_button(API_PORT, "Next image")
+    time.sleep(1)
+    assert len(immich.photos) == 1
+    assert "takenAfter" not in immich.bodies[-1]
+
+    # February 29: the 28th in other years; in winter Amsterdam is 1 hour ahead of UTC
+    immich.years = set()
+    immich.bodies.clear()
+    set_date(2028, 2, 29)
+    press_button(API_PORT, "Next image")
+    time.sleep(1.5)
+    assert len(immich.photos) == 2
+    ranges = {b["takenAfter"]: b["takenBefore"] for b in immich.bodies[:-1]}
+    assert ranges == {
+        "2027-02-26T23:00:00.000Z": "2027-03-01T22:59:59.999Z",
+        "2026-02-26T23:00:00.000Z": "2026-03-01T22:59:59.999Z",
+        "2025-02-26T23:00:00.000Z": "2025-03-01T22:59:59.999Z",
+        "2024-02-27T23:00:00.000Z": "2024-03-01T22:59:59.999Z",
+    }
+    assert "takenAfter" not in immich.bodies[-1]

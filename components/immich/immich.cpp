@@ -1,7 +1,9 @@
 #include "immich.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cinttypes>
+#include <cstdio>
 #include <cstring>
 
 #include "esphome/core/application.h"
@@ -35,6 +37,27 @@ static bool is_uuid(const std::string &value) {
   }
   return true;
 }
+
+#ifdef USE_IMMICH_ON_THIS_DAY
+static constexpr time_t DAY_S = 86400;
+
+// Midnight (local time) of the day that is `days` days after the one of `noon`.
+static time_t local_midnight(time_t noon, int days) {
+  ESPTime time = ESPTime::from_epoch_local(noon + days * DAY_S);
+  time.hour = 0;
+  time.minute = 0;
+  time.second = 0;
+  time.recalc_timestamp_local();
+  return time.timestamp;
+}
+
+// ISO 8601 with milliseconds, as Immich wants it: 2024-07-13T22:00:00.000Z
+static void write_utc_time(char *buffer, size_t size, time_t timestamp, unsigned milliseconds) {
+  const ESPTime time = ESPTime::from_epoch_utc(timestamp);
+  snprintf(buffer, size, "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ", static_cast<unsigned>(time.year), time.month,
+           time.day_of_month, time.hour, time.minute, time.second, milliseconds);
+}
+#endif
 
 static const char *pick_random(const FixedVector<const char *> &ids) { return ids[random_uint32() % ids.size()]; }
 
@@ -99,7 +122,10 @@ void Immich::set_album(const std::string &album_id) {
   if (album_id == this->album_override_)
     return;
   this->album_override_ = album_id;
-  this->empty_searches_ = 0;
+  this->reset_attempts_();
+#ifdef USE_IMMICH_ON_THIS_DAY
+  this->empty_years_ = 0;
+#endif
   ESP_LOGD(TAG, "Album: %s", album_id.empty() ? "as configured" : album_id.c_str());
   if (this->container_ != nullptr) {
     // Still searching the previous album: start over
@@ -139,10 +165,100 @@ std::string Immich::build_search_body_() const {
     body.append(R"("personIds":[")").append(pick_random(this->person_ids_)).append(R"("],)");
   if (this->favorites_)
     body.append(R"("isFavorite":true,)");
+  const char *after = this->taken_after_;
+  const char *before = this->taken_before_;
+#ifdef USE_IMMICH_ON_THIS_DAY
+  if (this->years_ago_ != 0) {
+    after = this->range_start_;
+    before = this->range_end_;
+  }
+#endif
+  if (after[0] != '\0')
+    body.append(R"("takenAfter":")").append(after).append(R"(",)");
+  if (before[0] != '\0')
+    body.append(R"("takenBefore":")").append(before).append(R"(",)");
   // Videos are excluded; people are left out to keep the response small
   body.append(R"("size":1,"type":"IMAGE","withPeople":false,"withExif":)");
   body.append(this->wants_exif_() ? "true}" : "false}");
   return body;
+}
+
+void Immich::reset_attempts_() {
+  this->empty_searches_ = 0;
+#ifdef USE_IMMICH_ON_THIS_DAY
+  this->tried_years_ = 0;
+#endif
+}
+
+#ifdef USE_IMMICH_ON_THIS_DAY
+uint64_t Immich::years_left_() const {
+  const uint64_t all = this->years_ >= 64 ? UINT64_MAX : (uint64_t{1} << this->years_) - 1;
+  return all & ~(this->tried_years_ | this->empty_years_);
+}
+
+bool Immich::pick_year_() {
+  this->years_ago_ = 0;
+  if (this->clock_ == nullptr)
+    return true;
+  const ESPTime now = this->clock_->now();
+  if (!now.is_valid()) {
+    if (this->any_day_fallback_)
+      return true;
+    ESP_LOGW(TAG, "No photo of this day: the time is not known yet");
+    this->status_set_warning(LOG_STR("Time not known"));
+    return false;
+  }
+  const uint32_t day = now.year * 10000 + now.month * 100 + now.day_of_month;
+  if (day != this->day_) {
+    this->day_ = day;
+    this->empty_years_ = 0;
+  }
+
+  uint64_t left = this->years_left_();
+  if (left == 0) {
+    if (this->any_day_fallback_)
+      return true;
+    ESP_LOGW(TAG, "No photos of this day in the last %u years", this->years_);
+    this->status_set_warning(LOG_STR("No image found"));
+    this->reset_attempts_();
+    return false;
+  }
+  for (uint32_t skip = random_uint32() % __builtin_popcountll(left); skip > 0; skip--)
+    left &= left - 1;  // clears the lowest year
+  this->years_ago_ = __builtin_ctzll(left) + 1;
+
+  ESPTime date{};
+  date.year = now.year - this->years_ago_;
+  date.month = now.month;
+  // February 29 has no counterpart in most years
+  date.day_of_month = std::min<uint8_t>(now.day_of_month, days_in_month(date.month, date.year));
+  date.hour = 12;
+  date.recalc_timestamp_local();
+  write_utc_time(this->range_start_, sizeof(this->range_start_), local_midnight(date.timestamp, -this->days_), 0);
+  write_utc_time(this->range_end_, sizeof(this->range_end_), local_midnight(date.timestamp, this->days_ + 1) - 1, 999);
+  return true;
+}
+#endif
+
+bool Immich::can_search_again_() {
+  const size_t albums = this->album_override_.empty() ? this->album_ids_.size() : 1;
+  const bool several = albums > 1 || this->person_ids_.size() > 1;
+#ifdef USE_IMMICH_ON_THIS_DAY
+  if (this->years_ago_ != 0) {
+    const uint64_t year = uint64_t{1} << (this->years_ago_ - 1);
+    this->tried_years_ |= year;
+    // For one album and person the answer stays the same until tomorrow
+    if (!several)
+      this->empty_years_ |= year;
+    ESP_LOGD(TAG, "No photo of this day %u years ago", this->years_ago_);
+    return this->years_left_() != 0 || this->any_day_fallback_;
+  }
+#endif
+  if (several && ++this->empty_searches_ < MAX_EMPTY_SEARCHES) {
+    ESP_LOGD(TAG, "No image asset found, trying another album or person");
+    return true;
+  }
+  return false;
 }
 
 void Immich::start() {
@@ -166,7 +282,7 @@ void Immich::stop() {
     return;
   this->running_ = false;
   this->cancel_timeout(SLIDE_TIMER);
-  this->empty_searches_ = 0;
+  this->reset_attempts_();
   // Keep the image on screen: drop a search the slideshow still has in flight
   if (this->container_ != nullptr && this->slideshow_search_) {
     this->container_->end();
@@ -194,6 +310,10 @@ void Immich::show_next_(bool slideshow) {
   }
 
   this->next_pending_ = false;
+#ifdef USE_IMMICH_ON_THIS_DAY
+  if (!this->pick_year_())
+    return;
+#endif
   std::string body = this->build_search_body_();
   ESP_LOGD(TAG, "POST %s body %s", this->search_url_, body.c_str());
   this->container_ = this->parent_->begin(this->search_url_, "POST", std::move(body), this->headers_, {},
@@ -290,19 +410,17 @@ void Immich::show_asset_() {
   JsonArray assets = doc.as<JsonArray>();
   const char *asset_id = assets.isNull() || assets.size() == 0 ? nullptr : assets[0]["id"].as<const char *>();
   if (asset_id == nullptr) {
-    // Another album or person of the configuration may have photos
-    const size_t albums = this->album_override_.empty() ? this->album_ids_.size() : 1;
-    if ((albums > 1 || this->person_ids_.size() > 1) && ++this->empty_searches_ < MAX_EMPTY_SEARCHES) {
-      ESP_LOGD(TAG, "No image asset found, trying another album or person");
+    // Another year, album or person of the configuration may have photos
+    if (this->can_search_again_()) {
       this->show_next_(this->slideshow_search_);
       return;
     }
-    this->empty_searches_ = 0;
+    this->reset_attempts_();
     ESP_LOGW(TAG, "No image asset found; check the album and person ids and API key permissions");
     this->status_set_warning(LOG_STR("No image found"));
     return;
   }
-  this->empty_searches_ = 0;
+  this->reset_attempts_();
   if (strlen(asset_id) != ASSET_ID_LENGTH) {
     ESP_LOGW(TAG, "Unexpected asset id '%s'", asset_id);
     this->status_set_warning(LOG_STR("Invalid search response"));
@@ -354,6 +472,16 @@ void Immich::dump_config() {
                 "  Favorites only: %s\n"
                 "  Slide interval: %" PRIu32 " ms",
                 this->base_url_, YESNO(this->favorites_), this->get_update_interval());
+  if (this->taken_after_[0] != '\0')
+    ESP_LOGCONFIG(TAG, "  Taken after: %s", this->taken_after_);
+  if (this->taken_before_[0] != '\0')
+    ESP_LOGCONFIG(TAG, "  Taken before: %s", this->taken_before_);
+#ifdef USE_IMMICH_ON_THIS_DAY
+  if (this->clock_ != nullptr) {
+    ESP_LOGCONFIG(TAG, "  On this day: last %u years, %u days around it, otherwise %s", this->years_, this->days_,
+                  this->any_day_fallback_ ? "any photo" : "none");
+  }
+#endif
   for (const char *id : this->album_ids_)
     ESP_LOGCONFIG(TAG, "  Album: %s", id);
   for (const char *id : this->person_ids_)

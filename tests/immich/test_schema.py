@@ -67,6 +67,8 @@ def test_update_interval_configurable(
         {"album_id": [ALBUM_ID, PERSON_ID]},
         {"person_id": PERSON_ID},
         {"favorites": True},
+        {"taken_after": "2020-01-01"},
+        {"on_this_day": {}},
         {"album_id": ALBUM_ID, "person_id": [PERSON_ID], "favorites": True},
     ],
 )
@@ -95,3 +97,24 @@ def test_actions_registered(action: str) -> None:
     """Apply actions (no C++ classes) plus the is_running condition."""
     assert action in automation.ACTION_REGISTRY
     assert "immich.is_running" in automation.CONDITION_REGISTRY
+
+
+def test_dates(schema: Callable[[ConfigType], ConfigType]) -> None:
+    config = schema(
+        {**REQUIRED, "taken_after": "2020-01-01", "taken_before": "2021-01-01"}
+    )
+    assert str(config["taken_after"]) == "2020-01-01"
+    for invalid in (
+        {"taken_after": "01-01-2020"},
+        {"taken_after": "2021-01-01", "taken_before": "2021-01-01"},
+        {"taken_after": "2020-01-01", "on_this_day": {}},
+    ):
+        with pytest.raises(cv.Invalid):
+            schema({**REQUIRED, **invalid})
+
+
+def test_on_this_day_defaults(schema: Callable[[ConfigType], ConfigType]) -> None:
+    options = schema({**REQUIRED, "on_this_day": {}})["on_this_day"]
+    assert (options["years"], options["days"], options["fallback"]) == (20, 0, True)
+    with pytest.raises(cv.Invalid):
+        schema({**REQUIRED, "on_this_day": {"years": 65}})

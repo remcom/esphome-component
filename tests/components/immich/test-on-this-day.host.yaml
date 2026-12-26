@@ -1,0 +1,61 @@
+# Photos of this day in earlier years. Target of tests/immich/test_host_build.py, see
+# test-fake-server.host.yaml.
+# clang-tidy-checks: -clang-analyzer-cplusplus.NewDeleteLeaks
+substitutions:
+  device_name: immich-on-this-day-host
+
+packages:
+  base: !include ../common/host.yaml
+
+external_components:
+  - source:
+      type: local
+      path: ../../fake_components
+    components: [fake_time]
+
+display: []
+
+api:
+  port: 6065
+
+http_request:
+  verify_ssl: false
+
+# Stands still until the test sets it, in seconds since 1970
+time:
+  - platform: fake_time
+    id: test_clock
+    timezone: Europe/Amsterdam
+
+number:
+  - platform: template
+    name: Clock
+    optimistic: true
+    min_value: 0
+    max_value: 4000000000
+    step: 1
+    on_value:
+      - lambda: id(test_clock).set_time(static_cast<time_t>(x));
+
+image:
+  - platform: online_image
+    id: slideshow_image
+    url: http://127.0.0.1:5024/
+    format: BMP
+    type: RGB565
+
+immich:
+  id: my_immich
+  url: http://127.0.0.1:5024
+  api_key: TestApiKey123
+  on_this_day:
+    time_id: test_clock
+    years: 4
+    days: 1
+  image_id: slideshow_image
+
+button:
+  - platform: template
+    name: Next image
+    on_press:
+      - immich.next_image: my_immich
