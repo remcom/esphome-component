@@ -1,0 +1,28 @@
+# Fall detection, for tests/aqara_fp2/test_aqara_fp2.py (see test.host.yaml)
+substitutions:
+  device_name: aqara-fp2-fall-host
+
+packages:
+  base: !include ../common/host.yaml
+
+# Entity states are logged at VERBOSE; the integration test reads them from the log.
+logger:
+  level: VERBOSE
+
+uart:
+  id: uart_bus
+  port: /tmp/aqara-fp2-radar
+  baud_rate: 115200
+
+aqara_fp2:
+  uart_id: uart_bus
+  mode: fall_detection
+  fall_sensitivity: high
+  ceiling_height: 2.6m
+
+binary_sensor:
+  - platform: aqara_fp2
+    presence:
+      name: Presence
+    fall:
+      name: Fall

@@ -64,8 +64,11 @@ def test_model123_id(client: ModbusTcpClient) -> None:
 
 
 def test_end_model(client: ModbusTcpClient) -> None:
-    """End model at 40176 must be ID 0xFFFF with length 0."""
-    assert read(client, 40176, 2) == [0xFFFF, 0x0000]
+    """End model (ID 0xFFFF, length 0) after the controls, or after Model 160 with strings."""
+    address = 40176
+    if (model := read(client, address, 2))[0] == 160:
+        address += 2 + model[1]
+    assert read(client, address, 2) == [0xFFFF, 0x0000]
 
 
 def test_wmaxlimpct_default(client: ModbusTcpClient) -> None:
@@ -113,8 +116,8 @@ def test_fc03_reads_manufacturer(client: ModbusTcpClient) -> None:
 
 
 def test_fc03_out_of_range(client: ModbusTcpClient) -> None:
-    """FC03 past the end model (>= 40178) must return exception code 0x02."""
-    rr = client.read_holding_registers(40178, count=1, device_id=UNIT)
+    """FC03 past the end model must return exception code 0x02."""
+    rr = client.read_holding_registers(40500, count=1, device_id=UNIT)
     assert rr.isError()
     assert rr.exception_code == 0x02
 

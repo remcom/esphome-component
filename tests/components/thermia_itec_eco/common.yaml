@@ -1,13 +1,28 @@
-# Every entity; the uart bus `uart_bus` and the room temperature input `room_temperature_input`
-# come from the platform file.
+# Every entity; the uart bus `uart_bus`, the clock `test_clock` and the room temperature input
+# `room_temperature_input` come from the platform file.
 thermia_itec_eco:
   id: heat_pump
   uart_id: uart_bus
   room_sensor:
     temperature: room_temperature_input
     timeout: 30min
+  heat_estimate:
+    flow_per_pump_percent: 0.03
+    power: heat_pump_power
+    update_interval: 3s
+    time_id: test_clock
+    season_start: "07-01"
+
+globals:
+  - id: power_value
+    type: float
+    initial_value: "2500.0"
 
 sensor:
+  - platform: template
+    id: heat_pump_power
+    lambda: return id(power_value);
+    update_interval: 1s
   - platform: thermia_itec_eco
     supply_temperature:
       name: Supply temperature
@@ -69,6 +84,24 @@ sensor:
       name: Setback temperature
     room_factor:
       name: Room factor
+    water_flow:
+      name: Water flow
+    heat_output:
+      name: Heat output
+    cop:
+      name: COP
+    compressor_run_time:
+      name: Compressor run time
+    compressor_starts:
+      name: Compressor starts
+    defrost_count:
+      name: Defrost count
+    heat_energy:
+      name: Heat energy
+    cop_day:
+      name: COP today
+    cop_season:
+      name: COP this season
 
 binary_sensor:
   - platform: thermia_itec_eco
@@ -92,6 +125,16 @@ binary_sensor:
       name: Hot water top-up
     high_power:
       name: High power
+    room_sensor_active:
+      name: Room sensor active
+    short_cycling:
+      name: Short cycling
+      max_starts: 2
+      window: 5s
+
+climate:
+  - platform: thermia_itec_eco
+    name: Heat pump
 
 text_sensor:
   - platform: thermia_itec_eco

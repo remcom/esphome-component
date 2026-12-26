@@ -1,0 +1,114 @@
+# =============================================================================
+# DSMR P1 smart meter as a grid meter for a Victron Cerbo GX
+#
+# An ESP32 on the P1 port of a Dutch smart meter (DSMR 4/5, 115200 baud). P1
+# data is inverted: use `inverted: true` unless your cable has an inverter.
+# On the Cerbo GX: Settings > Energy meters > Add, Carlo Gavazzi EM24, port 502.
+# Docs: docs/grid_meter.md
+#
+# Copy this file into your ESPHome config directory, put wifi_ssid, wifi_password,
+# fallback_ap_password (8 characters or more) and api_encryption_key
+# in secrets.yaml, and install (ESPHome 2026.12 or newer).
+# =============================================================================
+
+substitutions:
+  name: p1-meter
+  friendly_name: P1 meter
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+external_components:
+  - source: github://remcom/esphome-component@2026.12.1
+    components: [grid_meter]
+
+logger:
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    encryption: {}
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:  # fallback hotspot when Wi-Fi is not available
+    password: !secret fallback_ap_password
+
+captive_portal:
+
+uart:
+  id: p1_uart
+  rx_pin:
+    number: GPIO16
+    inverted: true
+  baud_rate: 115200
+  rx_buffer_size: 2048
+
+dsmr:
+  uart_id: p1_uart
+  max_telegram_length: 1700
+
+sensor:
+  - platform: dsmr
+    energy_delivered_tariff1:
+      id: energy_delivered_tariff1
+      name: Energy consumed tariff 1
+    energy_delivered_tariff2:
+      id: energy_delivered_tariff2
+      name: Energy consumed tariff 2
+    energy_returned_tariff1:
+      id: energy_returned_tariff1
+      name: Energy produced tariff 1
+    energy_returned_tariff2:
+      id: energy_returned_tariff2
+      name: Energy produced tariff 2
+    # The smart meter reports kW, grid_meter needs W
+    power_delivered:
+      id: power_delivered
+      name: Power consumed
+      unit_of_measurement: W
+      accuracy_decimals: 0
+      filters:
+        - multiply: 1000
+    power_returned:
+      id: power_returned
+      name: Power produced
+      unit_of_measurement: W
+      accuracy_decimals: 0
+      filters:
+        - multiply: 1000
+    voltage_l1:
+      id: voltage_l1
+      name: Voltage
+    current_l1:
+      id: current_l1
+      name: Current
+
+grid_meter:
+  power_import: power_delivered
+  power_export: power_returned
+  voltage: voltage_l1
+  current: current_l1
+  energy_import_t1: energy_delivered_tariff1
+  energy_import_t2: energy_delivered_tariff2
+  energy_export_t1: energy_returned_tariff1
+  energy_export_t2: energy_returned_tariff2
+  # Recommended: only the Cerbo may connect
+  # allowed_ips: 192.168.1.10
+
+binary_sensor:
+  - platform: grid_meter
+    client_connected:
+      name: Modbus client connected
+    data_valid:
+      name: Meter data valid

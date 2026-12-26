@@ -38,6 +38,9 @@ static constexpr uint32_t DFU_PROGRESS_INTERVAL_MS = 1000;
 static constexpr uint32_t DFU_VERIFY_INTERVAL_MS = 500;
 /// Time the XMOS needs to boot after a reset
 static constexpr uint32_t BOOT_DELAY_MS = 3000;
+/// Version requests after a reset, before the XMOS counts as not responding
+static constexpr uint8_t BOOT_VERSION_ATTEMPTS = 5;
+static constexpr uint32_t BOOT_VERSION_INTERVAL_MS = 1000;
 /// Polling interval of the hardware microphone mute state
 static constexpr uint32_t MIC_MUTE_POLL_MS = 50;
 
@@ -159,7 +162,7 @@ class RespeakerLite : public Component, public i2c::I2CDevice {
  protected:
   bool has_firmware_() const { return this->firmware_bin_ != nullptr && this->firmware_bin_length_ > 0; }
   bool version_matches_() const { return this->firmware_version_ == this->firmware_bin_version_; }
-  void check_version_after_boot_();
+  void check_version_after_boot_(uint8_t attempts_left);
   /// Boot check (and update) done: enables mic mute polling, or stops loop() when there is nothing to poll
   void set_ready_();
 

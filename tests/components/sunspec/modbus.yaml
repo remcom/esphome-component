@@ -6,7 +6,48 @@ modbus_controller:
     address: 1
     modbus_id: modbus_bus
 
+sensor:
+  - platform: template
+    id: reported_limit
+  - platform: template
+    id: string_1_power
+    lambda: return 1500.0;
+    update_interval: 5s
+  - platform: template
+    id: string_1_energy
+    lambda: return 100.5;
+    update_interval: 5s
+  - platform: template
+    id: string_1_temperature
+    lambda: return 35.0;
+    update_interval: 5s
+  - platform: template
+    id: string_2_voltage
+    lambda: return 400.0;
+    update_interval: 5s
+  - platform: template
+    id: string_2_current
+    lambda: return 2.75;
+    update_interval: 5s
+
+binary_sensor:
+  - platform: sunspec
+    limit_mismatch:
+      name: Limit mismatch
+
 sunspec:
   - id: !extend sunspec_server
     modbus_controller_id: modbus_master
     power_limit_register: 3051
+    power_limit_multiply: 100  # 0.01 %
+    default_revert_timeout: 3s
+    restore_full_power_after: 5s
+    strings:
+      - name: East
+        power: string_1_power
+        energy: string_1_energy
+        temperature: string_1_temperature
+      - voltage: string_2_voltage
+        current: string_2_current
+    power_limit_feedback: reported_limit
+    power_limit_feedback_delay: 1s

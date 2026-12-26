@@ -12,6 +12,40 @@ packages:
 logger:
   level: VERBOSE
 
+api:
+  port: 6068
+
+# Host preferences persist between runs
+button:
+  - platform: template
+    name: Default sensitivity
+    on_press:
+      - select.set:
+          id: presence_sensitivity
+          option: medium
+      - select.set:
+          id: sofa_sensitivity
+          option: high
+  - platform: template
+    name: Default zones
+    on_press:
+      - number.set: {id: sofa_x1, value: 3}
+      - number.set: {id: sofa_y1, value: 1}
+      - number.set: {id: sofa_x2, value: 5}
+      - number.set: {id: sofa_y2, value: 3}
+      - number.set: {id: desk_x1, value: 0}
+      - number.set: {id: desk_y1, value: 0}
+      - number.set: {id: desk_x2, value: 0}
+      - number.set: {id: desk_y2, value: 0}
+      - number.set: {id: fan_x1, value: 0}
+      - number.set: {id: fan_y1, value: 0}
+      - number.set: {id: fan_x2, value: 0}
+      - number.set: {id: fan_y2, value: 0}
+      - number.set: {id: room_x1, value: 0}
+      - number.set: {id: room_y1, value: 0}
+      - number.set: {id: room_x2, value: 0}
+      - number.set: {id: room_y2, value: 0}
+
 uart:
   id: uart_bus
   port: /tmp/aqara-fp2-radar

@@ -92,6 +92,24 @@ def test_update_that_never_started_can_be_repeated(
     assert xmos.received == FIRMWARE.read_bytes()
 
 
+def test_slow_xmos_is_asked_again(boot: Callable) -> None:
+    """One missed answer after the reset must not leave the device without audio."""
+    xmos = FakeXmos(BUNDLED)
+    xmos.refuse = {CMD_GETVERSION}
+    program = boot(xmos)
+    program.wait_log(r"Reading the XMOS firmware version failed", timeout=BOOT_TIMEOUT)
+    xmos.refuse = set()
+    program.wait_log(r"XMOS firmware version: 1\.1\.0", timeout=3)
+
+
+def test_silent_xmos_fails(boot: Callable) -> None:
+    xmos = FakeXmos(BUNDLED)
+    xmos.refuse = {CMD_GETVERSION}
+    program = boot(xmos)
+    program.wait_log(r"No response from the XMOS", timeout=BOOT_TIMEOUT + 5)
+    assert program.count_log(r"Reading the XMOS firmware version failed") == 5
+
+
 def test_failed_update_refuses_to_flash_again(boot: Callable) -> None:
     """on_error flashes again in this config: a failed component has no loop() to run that."""
     xmos = FakeXmos((1, 0, 9))

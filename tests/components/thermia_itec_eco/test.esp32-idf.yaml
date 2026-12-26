@@ -20,3 +20,7 @@ sensor:
     entity_id: sensor.living_room_temperature
 
 api:
+
+time:
+  - platform: sntp
+    id: test_clock

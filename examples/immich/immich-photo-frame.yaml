@@ -1,0 +1,122 @@
+# =============================================================================
+# Photo frame with photos from Immich
+#
+# An ESP32 with PSRAM and a 320x240 ILI9342 display (SPI). Change the display
+# and its pins to your board, and `album_id` to the UUID at the end of the
+# album's web address.
+# Docs: docs/immich.md
+#
+# Copy this file into your ESPHome config directory, put wifi_ssid, wifi_password,
+# fallback_ap_password (8 characters or more), api_encryption_key and
+# immich_api_key
+# in secrets.yaml, and install (ESPHome 2026.12 or newer).
+# =============================================================================
+
+substitutions:
+  name: photo-frame
+  friendly_name: Photo frame
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    # At boot there is no network yet
+    - then:
+        - wait_until: wifi.connected
+        - immich.start: my_immich
+
+esp32:
+  variant: esp32s3
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+
+external_components:
+  - source: github://remcom/esphome-component@2026.12.1
+    components: [immich]
+
+logger:
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    encryption: {}
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:  # fallback hotspot when Wi-Fi is not available
+    password: !secret fallback_ap_password
+
+captive_portal:
+
+# Decoding a photo takes more memory than the ESP32 has inside
+psram:
+  mode: octal
+  speed: 80MHz
+
+http_request:
+  timeout: 10s
+
+image:
+  - platform: online_image
+    id: photo
+    url: http://immich.local:2283/  # replaced by the component
+    format: JPEG
+    type: RGB565
+    resize: 320x240
+    on_download_finished:
+      - component.update: frame_display
+
+immich:
+  id: my_immich
+  url: http://immich.local:2283
+  api_key: !secret immich_api_key
+  album_id: 00000000-0000-4000-8000-000000000000
+  # Photos of this day in earlier years; needs a time component:
+  # on_this_day:
+  #   days: 3
+  image_id: photo
+  update_interval: 60s
+
+text_sensor:
+  - platform: immich
+    photo_date:
+      name: Photo date
+      format: "%d-%m-%Y"
+    photo_location:
+      name: Photo location
+
+spi:
+  clk_pin: GPIO12
+  mosi_pin: GPIO11
+
+display:
+  - platform: mipi_spi
+    id: frame_display
+    model: ILI9342
+    cs_pin: GPIO10
+    dc_pin: GPIO9
+    reset_pin: GPIO14
+    invert_colors: true
+    update_interval: never
+    lambda: |-
+      it.image(it.get_width() / 2, it.get_height() / 2, id(photo), ImageAlign::CENTER);
+
+switch:
+  - platform: template
+    name: Slideshow
+    lambda: return id(my_immich).is_running();
+    turn_on_action:
+      - immich.start: my_immich
+    turn_off_action:
+      - immich.stop: my_immich
+
+button:
+  - platform: template
+    name: Next photo
+    on_press:
+      - immich.next_image: my_immich

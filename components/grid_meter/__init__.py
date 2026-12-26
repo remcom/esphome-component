@@ -2,7 +2,7 @@ import esphome.codegen as cg
 from esphome.components import sensor, socket
 from esphome.components.const import CONF_ALLOWED_IPS
 import esphome.config_validation as cv
-from esphome.const import CONF_CURRENT, CONF_ID, CONF_PORT, CONF_VOLTAGE
+from esphome.const import CONF_CURRENT, CONF_FREQUENCY, CONF_ID, CONF_PORT, CONF_VOLTAGE
 from esphome.types import ConfigType
 
 AUTO_LOAD = ["sensor", "socket"]
@@ -21,6 +21,7 @@ CONF_ENERGY_EXP_T1 = "energy_export_t1"
 CONF_ENERGY_EXP_T2 = "energy_export_t2"
 CONF_SERIAL_NUMBER = "serial_number"
 CONF_DATA_TIMEOUT = "data_timeout"
+CONF_GRID_METER_ID = "grid_meter_id"
 
 # Simultaneous Modbus TCP clients (MAX_CLIENTS in grid_meter.h)
 MAX_CLIENTS = 2
@@ -70,6 +71,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Required(CONF_ENERGY_IMP_T2): cv.use_id(sensor.Sensor),
             cv.Required(CONF_ENERGY_EXP_T1): cv.use_id(sensor.Sensor),
             cv.Required(CONF_ENERGY_EXP_T2): cv.use_id(sensor.Sensor),
+            cv.Optional(CONF_FREQUENCY): cv.use_id(sensor.Sensor),
             cv.Optional(CONF_PORT, default=502): cv.port,
             cv.Optional(CONF_SERIAL_NUMBER): cv.All(ascii_string, cv.Length(max=14)),
             cv.Optional(
@@ -114,6 +116,7 @@ async def to_code(config: ConfigType) -> None:
             pe = await cg.get_variable(config[pe_key])
             cg.add(var.set_phase_sensors(phase, v, c, pi, pe))
 
+    await cg.add_variable(var.set_frequency, config.get(CONF_FREQUENCY))
     cg.add_optional(var.set_serial_number, config.get(CONF_SERIAL_NUMBER))
     cg.add(var.set_data_timeout(config[CONF_DATA_TIMEOUT].total_milliseconds))
 

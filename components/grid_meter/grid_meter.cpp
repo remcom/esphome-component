@@ -5,6 +5,7 @@
 #include <cinttypes>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 
 #include "esphome/core/application.h"
 #include "esphome/core/helpers.h"
@@ -56,7 +57,7 @@ void GridMeterComponent::set_serial_number(const char *serial) {
 void GridMeterComponent::setup() {
   // Register bank is zero-initialised at construction; set constant fields
   this->registers_[0x000B] = DEVICE_ID_EM24;  // Model ID register (probed by carlo_gavazzi.py)
-  this->registers_[0x0033] = 500;             // Frequency: 50.0 Hz (Reg_u16, ÷10 Hz)
+  this->registers_[0x0033] = 500;             // Frequency: 50.0 Hz (Reg_u16, ÷10 Hz) until a sensor reports it
 
   // 3-phase emulation when L2/L3 sensors are configured (0 = 3P.n), else single phase (3 = 1P)
   bool three_phase = this->power_import_[1] != nullptr || this->power_import_[2] != nullptr;
@@ -76,6 +77,8 @@ void GridMeterComponent::setup() {
   }
   for (auto *s : {this->energy_import_t1_, this->energy_import_t2_, this->energy_export_t1_, this->energy_export_t2_})
     s->add_on_state_callback(mark_dirty);
+  if (this->frequency_ != nullptr)
+    this->frequency_->add_on_state_callback(mark_dirty);
 
   // Sensors may have published before this setup ran; callbacks only see later publishes
   for (uint8_t ph = 0; ph < NUM_PHASES; ph++) {
@@ -144,6 +147,28 @@ bool GridMeterComponent::is_data_stale_(uint32_t now) const {
   return false;
 }
 
+#ifdef USE_BINARY_SENSOR
+/// Every configured phase has a power reading right now
+bool GridMeterComponent::has_power_readings_() const {
+  for (uint8_t ph = 0; ph < NUM_PHASES; ph++) {
+    if (this->power_import_[ph] == nullptr)
+      continue;
+    if (std::isnan(this->power_import_[ph]->get_state()) || std::isnan(this->power_export_[ph]->get_state()))
+      return false;
+  }
+  return true;
+}
+
+void GridMeterComponent::publish_status_(bool data_valid) {
+  const bool connected = std::any_of(std::begin(this->clients_), std::end(this->clients_),
+                                     [](const Client &c) { return c.sock != nullptr; });
+  if (this->client_connected_dedup_.next(connected))
+    PUBLISH_STATE(this->client_connected_binary_sensor_, connected);
+  if (this->data_valid_dedup_.next(data_valid))
+    PUBLISH_STATE(this->data_valid_binary_sensor_, data_valid);
+}
+#endif
+
 void GridMeterComponent::loop() {
   if (this->server_ == nullptr)
     return;
@@ -167,6 +192,9 @@ void GridMeterComponent::loop() {
       this->close_client_(c);
     if (this->server_->ready())
       this->accept_clients_(true, now);
+#ifdef USE_BINARY_SENSOR
+    this->publish_status_(false);
+#endif
     return;
   }
   if (this->stale_) {
@@ -182,6 +210,10 @@ void GridMeterComponent::loop() {
     if (c.sock != nullptr)
       this->process_client_(c, now);
   }
+#ifdef USE_BINARY_SENSOR
+  // Without the watchdog, service goes on with missing readings
+  this->publish_status_(this->data_timeout_ms_ != 0 || this->has_power_readings_());
+#endif
 }
 
 void GridMeterComponent::dump_config() {
@@ -216,6 +248,11 @@ void GridMeterComponent::dump_config() {
   LOG_SENSOR("  ", "Energy Import T2", this->energy_import_t2_);
   LOG_SENSOR("  ", "Energy Export T1", this->energy_export_t1_);
   LOG_SENSOR("  ", "Energy Export T2", this->energy_export_t2_);
+  LOG_SENSOR("  ", "Frequency", this->frequency_);
+#ifdef USE_BINARY_SENSOR
+  LOG_BINARY_SENSOR("  ", "Client Connected", this->client_connected_binary_sensor_);
+  LOG_BINARY_SENSOR("  ", "Data Valid", this->data_valid_binary_sensor_);
+#endif
 }
 
 // ---------- sensor refresh ----------
@@ -296,6 +333,13 @@ void GridMeterComponent::refresh_sensors_() {
   this->registers_[0x004F] = this->energy_export_shadow_[1];
   this->registers_[0x0046] = this->energy_export_shadow_[0];
   this->registers_[0x0047] = this->energy_export_shadow_[1];
+
+  // Frequency (Reg_u16, ÷10 Hz) at 0x0033 -- hold last good on NaN
+  if (this->frequency_ != nullptr) {
+    const float frequency = this->frequency_->get_state();
+    if (!std::isnan(frequency))
+      this->registers_[0x0033] = static_cast<uint16_t>(std::lround(clamp(frequency, 0.0f, 100.0f) * 10.0f));
+  }
 }
 
 // ---------- TCP server ----------

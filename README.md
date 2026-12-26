@@ -25,7 +25,7 @@ external_components:
   - source:
       type: git
       url: https://github.com/remcom/esphome-component
-      ref: main
+      ref: 2026.12.1
     refresh: 1d
     components:
       - aqara_fp2
@@ -37,7 +37,9 @@ external_components:
       - thermia_itec_eco
 ```
 
-Then configure each component as described in its documentation.
+Then configure each component as described in its documentation, or start from a complete device
+configuration in [`examples/`](examples). `ref` pins a [release](https://github.com/remcom/esphome-component/releases);
+what changed is in [CHANGELOG.md](CHANGELOG.md). Use `ref: main` for the latest development version.
 
 ### Migrating from the old repositories
 
@@ -49,7 +51,7 @@ url: https://github.com/remcom/sunspec-esphome
 ref: master
 # after
 url: https://github.com/remcom/esphome-component
-ref: main
+ref: 2026.12.1
 ```
 
 ## Repository layout

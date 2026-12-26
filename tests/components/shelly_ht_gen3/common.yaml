@@ -55,6 +55,8 @@ binary_sensor:
   - platform: shelly_ht_gen3
     external_power:
       name: External power
+    low_battery:
+      name: Low battery
 
 shelly_ht_gen3:
   id: ht
@@ -70,6 +72,9 @@ shelly_ht_gen3:
   am_pm_indicator: leading_zero
   wifi_update_every: 0
   full_update_every: 96
+  reading_timeout: 3s
+  temperature_min_change: 0.2°C
+  humidity_min_change: 2%
   icons:
     heating: heating_on
   battery:
@@ -77,6 +82,7 @@ shelly_ht_gen3:
     presence_sensor: battery_presence
     power_enable: battery_power_enable
     divider: 3
+    low_level: 15%
   on_update:
     - lambda: |-
         id(ht).show_text_clock("    ");

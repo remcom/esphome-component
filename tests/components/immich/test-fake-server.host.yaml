@@ -8,6 +8,10 @@ substitutions:
 packages:
   base: !include ../common/host.yaml
 
+# Entity states are logged at VERBOSE; the test reads them from the log.
+logger:
+  level: VERBOSE
+
 display: []
 
 api:
@@ -27,11 +31,38 @@ immich:
   id: my_immich
   url: http://127.0.0.1:5024
   api_key: TestApiKey123
-  album_id: 9c5e2bd7-3b0f-4bb1-90b4-4a2e0e6a7b3d
+  album_id:
+    - 9c5e2bd7-3b0f-4bb1-90b4-4a2e0e6a7b3d
+    - 1d2c3b4a-5f6e-4a7b-8c9d-0e1f2a3b4c5d
+  favorites: true
+  taken_after: 2020-01-01
+  taken_before: 2024-01-01
   image_id: slideshow_image
   update_interval: 3s
 
+text_sensor:
+  - platform: immich
+    photo_date:
+      name: Photo date
+      format: "%d-%m-%Y"
+    photo_location:
+      name: Photo location
+
 button:
+  - platform: template
+    name: Holiday album
+    on_press:
+      - immich.set_album:
+          id: my_immich
+          album_id: 7e6d5c4b-3a29-4180-9f0e-d1c2b3a49586
+      - immich.next_image: my_immich
+  - platform: template
+    name: Skip twice
+    on_press:
+      - immich.next_image: my_immich
+      - wait_until:
+          lambda: return id(slideshow_image).is_decoding();
+      - immich.next_image: my_immich
   - platform: template
     name: Start
     on_press:

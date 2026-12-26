@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cmath>
+#include <cstdlib>
 #include <ctime>
 #include <sys/time.h>
 
@@ -30,8 +31,9 @@ ESPHOME_LOG_TAG(TAG, "shelly_ht_gen3");
 struct DisplayRtcState {
   uint32_t magic;
   uint32_t wake_count;
-  int16_t temperature;  ///< 0.1 °C
+  int16_t temperature;  ///< 0.1 °C, or READING_UNKNOWN
   int16_t humidity;
+  bool battery_low;
 };
 static constexpr uint32_t DISPLAY_RTC_MAGIC = 0x53540000 | sizeof(DisplayRtcState);
 
@@ -58,8 +60,10 @@ void ShellyHTGen3::read_battery_() {
   bool present = this->is_battery_present();
   if (this->external_power_binary_sensor_ != nullptr)
     this->external_power_binary_sensor_->publish_state(!present);
-  if (!present)
+  if (!present) {
+    this->set_battery_low_(false);
     return;
+  }
 
   // The divider is only powered for the read
   this->battery_pending_ = true;
@@ -82,8 +86,22 @@ void ShellyHTGen3::read_battery_() {
       this->battery_voltage_sensor_->publish_state(voltage);
     if (this->battery_level_sensor_ != nullptr)
       this->battery_level_sensor_->publish_state(this->battery_level_);
+    // Recovers a little above the threshold: the voltage goes up and down with load and temperature
+    const float low_level = this->battery_low_level_ + (this->battery_low_ ? BATTERY_LOW_HYSTERESIS : 0.0f);
+    this->set_battery_low_(this->battery_low_level_ > 0.0f && this->battery_level_ <= low_level);
     this->check_and_update_();
   });
+#endif
+}
+
+void ShellyHTGen3::set_battery_low_(bool low) {
+#ifdef USE_SHELLY_HT_GEN3_BATTERY
+  this->battery_low_ = low;
+  rtc_display_state.battery_low = low;
+#ifdef USE_BINARY_SENSOR
+  if (this->low_battery_binary_sensor_ != nullptr)
+    this->low_battery_binary_sensor_->publish_state(low);
+#endif
 #endif
 }
 
@@ -119,22 +137,33 @@ void ShellyHTGen3::write_text_(const DigitMap *const *digits, size_t count, cons
 void ShellyHTGen3::show_temperature(float celsius, bool fahrenheit) {
   float value = fahrenheit ? celsius * 9.0f / 5.0f + 32.0f : celsius;
   bool negative = value < 0;
-  float magnitude = std::min(std::fabs(value), negative ? 99.0f : 99.9f);
+  float magnitude = std::min(std::fabs(value), negative ? 99.0f : 999.0f);
   int tenths = static_cast<int>(std::lround(magnitude * 10.0f));
-  int tens = tenths / 100;
-  // The sign takes the first digit, so from -10 on there is no room for the decimal
-  bool whole = negative && tens > 0;
+  // No room for the decimal from 100 on, and from -10 on because the sign takes the first digit
+  bool whole = tenths >= (negative ? 100 : 1000);
   int digits = whole ? static_cast<int>(std::lround(magnitude)) : tenths;
   if (negative) {
     this->write_digit_(DIGIT_BIG_1, SEG7_MINUS);
   } else {
-    this->write_digit_(DIGIT_BIG_1, tens > 0 ? SEG7_DIGITS[tens] : SEG7_BLANK);
+    this->write_digit_(DIGIT_BIG_1, digits >= 100 ? SEG7_DIGITS[digits / 100] : SEG7_BLANK);
   }
   this->write_number_(DIGIT_BIG_2, (digits / 10) % 10);
   this->write_number_(DIGIT_BIG_3, digits % 10);
   this->show_decimal_point(!whole);
   this->show_degree(true);
   this->show_unit(fahrenheit ? 'F' : 'C');
+}
+
+void ShellyHTGen3::show_unknown_temperature_() {
+  this->show_text_big("--");
+  this->show_degree(true);
+  this->show_unit(this->temperature_unit_ == TEMPERATURE_UNIT_FAHRENHEIT ? 'F' : 'C');
+}
+
+void ShellyHTGen3::show_unknown_humidity_() {
+  this->write_digit_(DIGIT_HUMIDITY_1, SEG7_MINUS);
+  this->write_digit_(DIGIT_HUMIDITY_2, SEG7_MINUS);
+  this->show_percent(true);
 }
 
 void ShellyHTGen3::show_humidity(int humidity) {
@@ -219,29 +248,47 @@ bool ShellyHTGen3::get_system_time(int &hour, int &minute) {
 
 // ── Display state ─────────────────────────────────────────────
 
+bool ShellyHTGen3::get_readings_(int &temperature, int &humidity) const {
+  // A sensor without a state has not been read since boot; one that is unknown (NaN) is shown as dashes
+  if (this->temperature_sensor_->has_state() && this->humidity_sensor_->has_state()) {
+    const float t = this->temperature_sensor_->state;
+    const float h = this->humidity_sensor_->state;
+    temperature = std::isnan(t) ? READING_UNKNOWN : static_cast<int>(std::lround(t * 10.0f));
+    humidity = std::isnan(h) ? READING_UNKNOWN : static_cast<int>(std::lround(h));
+    return true;
+  }
+  if (!this->reading_timed_out_)
+    return false;
+  if (this->wifi_skipped_ && rtc_state_valid()) {
+    // Wake without Wi-Fi: on_ready, which ends the wake, only comes after a redraw, so draw the last reading
+    temperature = rtc_display_state.temperature;
+    humidity = rtc_display_state.humidity;
+  } else {
+    temperature = READING_UNKNOWN;
+    humidity = READING_UNKNOWN;
+  }
+  return true;
+}
+
+bool ShellyHTGen3::reading_changed(int value, int shown, int min_change) {
+  if (value == READING_UNKNOWN || shown == READING_UNKNOWN)
+    return value != shown;
+  return std::abs(value - shown) >= min_change;
+}
+
 void ShellyHTGen3::check_and_update_() {
   if (this->ota_active_)
     return;
 #ifdef USE_SHELLY_HT_GEN3_BATTERY
-  if (this->battery_pending_)
-    return;  // read_battery_() calls this again once it has the level
+  // Drawing waits for the first battery read; read_battery_() calls this again once it has the level
+  if (this->battery_pending_ || !this->battery_read_once_)
+    return;
 #endif
 
   int temperature;
   int humidity;
-  float t = this->temperature_sensor_->has_state() ? this->temperature_sensor_->state : NAN;
-  float h = this->humidity_sensor_->has_state() ? this->humidity_sensor_->state : NAN;
-  if (!std::isnan(t) && !std::isnan(h)) {
-    temperature = static_cast<int>(std::lround(t * 10.0f));
-    humidity = static_cast<int>(std::lround(h));
-  } else if (this->wifi_skipped_ && rtc_state_valid()) {
-    // Wake without Wi-Fi: the clock gets redrawn with the last reading. Also when the sensor fails:
-    // on_ready, which ends the wake, only comes after a redraw.
-    temperature = rtc_display_state.temperature;
-    humidity = rtc_display_state.humidity;
-  } else {
+  if (!this->get_readings_(temperature, humidity))
     return;
-  }
 
   int hour = -1;
   int minute = -1;
@@ -274,26 +321,36 @@ void ShellyHTGen3::check_and_update_() {
   }
 
   uint8_t icons = 0;
-  const bool fallbacks[ICON_COUNT] = {
-      temperature < FROST_TEMPERATURE * 10, false, false, false, wifi_connected, false, false};
+  const bool fallbacks[ICON_COUNT] = {temperature != READING_UNKNOWN && temperature < FROST_TEMPERATURE * 10,
+                                      false,
+                                      false,
+                                      false,
+                                      wifi_connected,
+                                      false,
+                                      false};
   for (uint8_t i = 0; i < ICON_COUNT; i++) {
     if (this->icon_state_(static_cast<Icon>(i), fallbacks[i]))
       icons |= 1 << i;
   }
 
-  if (temperature == this->shown_temperature_ && humidity == this->shown_humidity_ && hour == this->shown_hour_ &&
+  if (!reading_changed(temperature, this->shown_temperature_, this->temperature_min_change_) &&
+      !reading_changed(humidity, this->shown_humidity_, this->humidity_min_change_) && hour == this->shown_hour_ &&
       minute == this->shown_minute_ && signal_bars == this->shown_signal_bars_ &&
-      battery_bars == this->shown_battery_bars_ && icons == this->shown_icons_)
+      battery_bars == this->shown_battery_bars_ && this->battery_low_ == this->shown_battery_low_ &&
+      icons == this->shown_icons_)
     return;
 
-  ESP_LOGD(TAG, "Drawing %.1f °C, %d %%, %02d:%02d, signal %d, battery %d%s", temperature / 10.0f, humidity, hour,
-           minute, signal_bars, battery_bars, this->wifi_skipped_ ? " (no Wi-Fi)" : "");
+  ESP_LOGD(TAG, "Drawing %.1f °C, %.0f %%, %02d:%02d, signal %d, battery %d%s%s",
+           temperature == READING_UNKNOWN ? NAN : temperature / 10.0f,
+           humidity == READING_UNKNOWN ? NAN : static_cast<float>(humidity), hour, minute, signal_bars, battery_bars,
+           this->battery_low_ ? " (low)" : "", this->wifi_skipped_ ? " (no Wi-Fi)" : "");
   this->shown_temperature_ = temperature;
   this->shown_humidity_ = humidity;
   this->shown_hour_ = hour;
   this->shown_minute_ = minute;
   this->shown_signal_bars_ = signal_bars;
   this->shown_battery_bars_ = battery_bars;
+  this->shown_battery_low_ = this->battery_low_;
   this->shown_icons_ = icons;
 
   rtc_display_state.temperature = static_cast<int16_t>(temperature);
@@ -304,10 +361,22 @@ void ShellyHTGen3::check_and_update_() {
   }
 
   this->panel_.clear();
-  this->show_temperature(temperature / 10.0f, this->temperature_unit_ == TEMPERATURE_UNIT_FAHRENHEIT);
-  this->show_humidity(humidity);
-  if (hour >= 0)
+  if (temperature == READING_UNKNOWN) {
+    this->show_unknown_temperature_();
+  } else {
+    this->show_temperature(temperature / 10.0f, this->temperature_unit_ == TEMPERATURE_UNIT_FAHRENHEIT);
+  }
+  if (humidity == READING_UNKNOWN) {
+    this->show_unknown_humidity_();
+  } else {
+    this->show_humidity(humidity);
+  }
+  if (this->battery_low_) {
+    // In place of the clock: the battery icon alone is easy to miss
+    this->show_text_clock(" Lo ");
+  } else if (hour >= 0) {
     this->show_time(hour, minute);
+  }
   this->show_signal(signal_bars);
   for (uint8_t i = 0; i < ICON_COUNT; i++) {
     // The 12 h clock owns the arrow when it marks PM
@@ -317,7 +386,7 @@ void ShellyHTGen3::check_and_update_() {
     this->show_icon(static_cast<Icon>(i), icons & (1 << i));
   }
   if (battery_bars >= 0)
-    this->show_battery(battery_bars);
+    this->show_battery(this->battery_low_ ? 0 : battery_bars);
 
   this->update_callback_.call();
   this->commit_();
@@ -454,6 +523,25 @@ void ShellyHTGen3::decide_wifi_() {
 void ShellyHTGen3::setup() {
   this->decide_wifi_();
   this->panel_.setup(millis());
+#ifdef USE_SHELLY_HT_GEN3_BATTERY
+  // Keeps the hysteresis across deep sleep
+  if (rtc_state_valid() && this->battery_low_level_ > 0.0f)
+    this->battery_low_ = rtc_display_state.battery_low;
+#endif
+
+  // The first drawing waits for a reading, but not forever: a wake without Wi-Fi ends after it
+  auto draw_first_reading = [this](float) {
+    if (this->shown_temperature_ == -1000)
+      this->check_and_update_();
+  };
+  this->temperature_sensor_->add_on_state_callback(draw_first_reading);
+  this->humidity_sensor_->add_on_state_callback(draw_first_reading);
+  this->set_timeout("reading", this->wifi_skipped_ ? this->reading_timeout_ : FIRST_READING_TIMEOUT_MS, [this]() {
+    this->reading_timed_out_ = true;
+    if (!this->temperature_sensor_->has_state() || !this->humidity_sensor_->has_state())
+      ESP_LOGW(TAG, "No reading from the temperature and humidity sensors");
+    this->check_and_update_();
+  });
 
 #ifdef USE_TIME
   if (this->time_ != nullptr) {
@@ -543,14 +631,16 @@ void ShellyHTGen3::dump_config() {
                 "  Battery:\n"
                 "    Divider: %.3f\n"
                 "    Range: %.2f-%.2f V\n"
+                "    Low at: %.0f %%\n"
                 "    Present: %s",
                 this->battery_divider_, this->battery_empty_voltage_, this->battery_full_voltage_,
-                YESNO(this->is_battery_present()));
+                this->battery_low_level_, YESNO(this->is_battery_present()));
 #endif
   LOG_SENSOR("  ", "Battery voltage", this->battery_voltage_sensor_);
   LOG_SENSOR("  ", "Battery level", this->battery_level_sensor_);
 #ifdef USE_BINARY_SENSOR
   LOG_BINARY_SENSOR("  ", "External power", this->external_power_binary_sensor_);
+  LOG_BINARY_SENSOR("  ", "Low battery", this->low_battery_binary_sensor_);
 #endif
 }
 

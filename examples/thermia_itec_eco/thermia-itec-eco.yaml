@@ -1,0 +1,150 @@
+# =============================================================================
+# Thermia iTec Eco heat pump on its internal RS485 bus
+#
+# Waveshare ESP32-S3-RS485-CAN on the free RJ45 port next to the display's
+# (ports 122/123): pins 1+2 = A, 3+4 = B, 5+6 = GND. Never connect pins 7+8
+# (+12 V), and read the notes on cables in the docs first.
+# Listening is passive. The board only transmits after "Room sensor emulation"
+# is turned on; remove room_sensor and the entities that need it for a config
+# that never does.
+# Docs: docs/thermia_itec_eco.md
+#
+# Copy this file into your ESPHome config directory, put wifi_ssid, wifi_password,
+# fallback_ap_password (8 characters or more) and api_encryption_key
+# in secrets.yaml, and install (ESPHome 2026.12 or newer).
+# =============================================================================
+
+substitutions:
+  name: heat-pump
+  friendly_name: Heat pump
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  variant: esp32s3
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+
+external_components:
+  - source: github://remcom/esphome-component@2026.12.1
+    components: [thermia_itec_eco]
+
+logger:
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    encryption: {}
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:  # fallback hotspot when Wi-Fi is not available
+    password: !secret fallback_ap_password
+
+captive_portal:
+
+uart:
+  id: heat_pump_bus
+  tx_pin: GPIO17
+  rx_pin: GPIO18
+  flow_control_pin: GPIO21
+  baud_rate: 9600
+  parity: EVEN
+
+thermia_itec_eco:
+  uart_id: heat_pump_bus
+  room_sensor:
+    temperature: room_temperature
+  heat_estimate:
+    # Calibrate: measured flow in m³/h / pump speed in %
+    flow_per_pump_percent: 0.03
+    # For the cop, cop_day and cop_season sensors:
+    # power: heat_pump_power  # sensor in W
+    # time_id: ha_time        # a time component
+
+sensor:
+  - platform: homeassistant
+    id: room_temperature
+    entity_id: sensor.living_room_temperature
+
+  - platform: thermia_itec_eco
+    supply_temperature:
+      name: Supply temperature
+    outdoor_temperature:
+      name: Outdoor temperature
+    hot_water_top_temperature:
+      name: Hot water top temperature
+    hot_water_temperature:
+      name: Hot water temperature
+    room_setpoint:
+      name: Room setpoint
+    target_supply_temperature:
+      name: Target supply temperature
+    condenser_inlet_temperature:
+      name: Condenser inlet temperature
+    condenser_outlet_temperature:
+      name: Condenser outlet temperature
+    compressor_frequency:
+      name: Compressor frequency
+    circulation_pump_speed:
+      name: Circulation pump speed
+    heat_output:
+      name: Heat output (estimate)
+    heat_energy:
+      name: Heat energy (estimate)
+    compressor_run_time:
+      name: Compressor run time
+    compressor_starts:
+      name: Compressor starts
+    defrost_count:
+      name: Defrosts
+
+binary_sensor:
+  - platform: thermia_itec_eco
+    compressor:
+      name: Compressor
+    defrost:
+      name: Defrost
+    hot_water_valve:
+      name: Hot water valve
+    immersion_heater_1:
+      name: Immersion heater 1
+    immersion_heater_2:
+      name: Immersion heater 2
+    hot_water_top_up:
+      name: Hot water top-up
+    room_sensor_active:
+      name: Room sensor active
+    short_cycling:
+      name: Short cycling
+
+climate:
+  - platform: thermia_itec_eco
+    name: Thermostat
+
+text_sensor:
+  - platform: thermia_itec_eco
+    operating_mode:
+      name: Operating mode
+
+switch:
+  - platform: thermia_itec_eco
+    room_sensor:
+      name: Room sensor emulation
+
+number:
+  - platform: thermia_itec_eco
+    room_setpoint:
+      name: Room setpoint request
+
+button:
+  - platform: thermia_itec_eco
+    hot_water_top_up:
+      name: Start hot water top-up

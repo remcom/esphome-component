@@ -21,6 +21,12 @@
 #ifdef USE_EVENT
 #include "esphome/components/event/event.h"
 #endif
+#ifdef USE_NUMBER
+#include "esphome/components/number/number.h"
+#endif
+#ifdef USE_SELECT
+#include "esphome/components/select/select.h"
+#endif
 #ifdef USE_SWITCH
 #include "esphome/components/switch/switch.h"
 #endif
@@ -41,6 +47,10 @@ static constexpr uint8_t MAX_ZONES = 30;
 // Detection maps are 320-bit (20 rows x 16 columns) blobs.
 static constexpr uint8_t GRID_SIZE = 40;
 using GridMap = std::array<uint8_t, GRID_SIZE>;
+
+// Users draw a 14x14 area: rows 0-13 and columns 2-15 of the map (parse_ascii_grid() in __init__.py).
+static constexpr uint8_t GRID_CELLS = 14;
+static constexpr uint8_t GRID_COL_OFFSET = 2;
 
 // Largest attribute payload we send: zone map = attr id (2) + type (1) + length (2) + zone id (1) + grid.
 static constexpr uint8_t MAX_CMD_DATA = 6 + GRID_SIZE;
@@ -74,12 +84,15 @@ enum class AttrId : uint16_t {
   ATTR_ID_INTERFERENCE_MAP = 0x0110,             // interference source map (40B)
   ATTR_ID_PRESENCE_DETECT_SENSITIVITY = 0x0111,  // global presence sensitivity (1-3)
   ATTR_ID_LOCATION_REPORT_ENABLE = 0x0112,       // enable/disable target location reports
+  ATTR_ID_RESET_PRESENCE = 0x0113,               // forget everybody
   ATTR_ID_ZONE_MAP = 0x0114,                     // zone area map (1B id + 40B)
   ATTR_ID_DETECT_ZONE_MOTION = 0x0115,           // per-zone motion report
-  ATTR_ID_WORK_MODE = 0x0116,                    // enables presence/motion reports
+  ATTR_ID_WORK_MODE = 0x0116,                    // RadarMode; also reported when the radar starts
   ATTR_ID_LOCATION_TRACKING_DATA = 0x0117,       // per-target location report
   ATTR_ID_ANGLE_SENSOR_DATA = 0x0120,            // radar query: mounting tilt angle
+  ATTR_ID_FALL_DETECT = 0x0121,                  // fall report
   ATTR_ID_LEFT_RIGHT_REVERSE = 0x0122,           // left/right swap
+  ATTR_ID_FALL_SENSITIVITY = 0x0123,             // 1-3
   ATTR_ID_TEMPERATURE = 0x0128,                  // radar temperature report
   ATTR_ID_THERMO_EN = 0x0138,
   ATTR_ID_THERMO_DATA = 0x0141,
@@ -87,13 +100,37 @@ enum class AttrId : uint16_t {
   ATTR_ID_DEVICE_DIRECTION = 0x0143,  // radar query: mounting orientation
   ATTR_ID_ZONE_SENSITIVITY = 0x0151,  // per-zone sensitivity
   ATTR_ID_ZONE_CLOSE_AWAY_ENABLE = 0x0153,
+  ATTR_ID_POSTURE_REPORT_ENABLE = 0x0157,
   ATTR_ID_PEOPLE_COUNT_REPORT_ENABLE = 0x0158,
+  ATTR_ID_SLEEP_DATA = 0x0159,   // heart and breathing rate
+  ATTR_ID_SLEEP_STATE = 0x0161,  // awake, light or deep
   ATTR_ID_PEOPLE_NUMBER_ENABLE = 0x0162,
   ATTR_ID_TARGET_TYPE_ENABLE = 0x0163,  // AI person detection
-  ATTR_ID_WALL_CORNER_POS = 0x0170,     // mounting position
+  ATTR_ID_SLEEP_PRESENCE = 0x0167,      // somebody in the bed
+  ATTR_ID_SLEEP_BED_POSITION = 0x0168,
+  ATTR_ID_SLEEP_BED_SIZE = 0x0169,   // cm, width << 16 | length
+  ATTR_ID_WALL_CORNER_POS = 0x0170,  // mounting position
   ATTR_ID_DWELL_TIME_ENABLE = 0x0172,
   ATTR_ID_WALK_DISTANCE_ENABLE = 0x0173,
+  ATTR_ID_MATTRESS_HEIGHT = 0x0177,       // cm
+  ATTR_ID_CEILING_HEIGHT = 0x0178,        // cm
   ATTR_ID_ZONE_ACTIVATION_LIST = 0x0202,  // active zone list (32B)
+};
+
+// Every mode is a firmware image of its own on the radar: it restarts to change the mode, and keeps it.
+enum class RadarMode : uint8_t {
+  RADAR_MODE_UNKNOWN = 0,
+  RADAR_MODE_ZONE_DETECTION = 3,
+  RADAR_MODE_FALL_DETECTION = 8,
+  RADAR_MODE_SLEEP = 9,
+};
+
+// Maps that label cells of the whole detection area.
+enum GridType : uint8_t {
+  GRID_TYPE_INTERFERENCE,
+  GRID_TYPE_EXIT,
+  GRID_TYPE_EDGE,  // cells outside the room: nobody is tracked there
+  GRID_TYPE_COUNT,
 };
 
 // Attribute data-type tags used inside a payload.
@@ -123,18 +160,109 @@ struct MotionTimer {
   bool active{false};
 };
 
+class FP2Component;
+
+#ifdef USE_SELECT
+// Sensitivity of the whole detection area or of one zone. The choice is stored and replaces the
+// configured value at the next boot.
+class SensitivitySelect : public select::Select, public Parented<FP2Component> {
+ public:
+  void set_zone_id(uint8_t zone_id) { this->zone_id_ = zone_id; }
+  /// Stored sensitivity, or `configured` without one
+  uint8_t restore(uint8_t configured);
+  /// Shows and stores a sensitivity
+  void save(uint8_t sensitivity);
+
+ protected:
+  void control(size_t index) override;
+
+  ESPPreferenceObject pref_;
+  uint8_t zone_id_{0};  // 0 = whole area
+};
+#endif
+
+#ifdef USE_NUMBER
+// Corner cells of a rectangular area, counted from 1 and in any order; a 0 means no area. Stored as is.
+struct ZoneArea {
+  uint8_t x1;
+  uint8_t y1;
+  uint8_t x2;
+  uint8_t y2;
+
+  bool operator==(const ZoneArea &other) const = default;
+  bool is_valid() const;
+  /// The cells inside the area or, with `outside`, all others; none without an area
+  GridMap to_grid(bool outside) const;
+  /// Bounding box of the cells that are in a grid or, with `outside`, that are not
+  static ZoneArea from_grid(const GridMap &grid, bool outside);
+};
+
+struct ZoneNumbers {
+  number::Number *x1{nullptr};
+  number::Number *y1{nullptr};
+  number::Number *x2{nullptr};
+  number::Number *y2{nullptr};
+};
+
+// A grid that is drawn with number entities.
+struct DrawnArea {
+  ZoneNumbers numbers{};
+  ZoneArea area{};
+  ESPPreferenceObject pref{};
+
+  /// Replaces `grid` with the stored area, if there is one, and shows the area
+  void restore(GridMap &grid, bool outside = false);
+  /// Takes the area over from the numbers and stores it. Returns whether `grid` changed.
+  bool update(GridMap &grid, bool outside = false);
+};
+#endif
+
+// One of the GridType maps.
+struct LabelGrid {
+  GridMap grid{};
+  bool configured{false};
+  bool changed{false};  // the radar does not have the current grid yet
+  bool sending{false};  // part of the configuration being sent
+#ifdef USE_NUMBER
+  DrawnArea drawn{};
+#endif
+};
+
 // A user-defined detection zone. Its radar zone id is its index + 1.
 struct FP2Zone {
   GridMap grid;
-  uint8_t sensitivity;  // 1=low, 2=medium, 3=high
+  uint8_t sensitivity;               // 1=low, 2=medium, 3=high
+  uint8_t sensitivity_confirmed{0};  // last one the radar acknowledged, 0 = none yet
+  bool changed{false};               // the radar does not have the current grid yet
+  bool sending{false};               // part of the configuration being sent
+#ifdef USE_NUMBER
+  DrawnArea drawn{};
+#endif
+#ifdef USE_EVENT
+  event::Event *movement{nullptr};
+#endif
+#ifdef USE_SELECT
+  SensitivitySelect *sensitivity_select{nullptr};
+#endif
 #ifdef USE_BINARY_SENSOR
   binary_sensor::BinarySensor *presence{nullptr};
   binary_sensor::BinarySensor *motion{nullptr};
   MotionTimer motion_timer{};
 #endif
+
+  /// A zone without cells is not activated on the radar
+  bool is_empty() const;
 };
 
-class FP2Component;
+// One target in a location report: position in cm, speed in cm/s.
+struct Target {
+  int16_t x;
+  int16_t y;
+  int16_t z;
+  int16_t speed;
+  uint8_t classification;  // 0 = person
+  uint8_t posture;
+};
 
 #ifdef USE_SWITCH
 // Switch that enables or disables live target-location reporting on the radar.
@@ -150,6 +278,12 @@ class RestartRadarButton : public button::Button, public Parented<FP2Component> 
  protected:
   void press_action() override;
 };
+
+// Button that makes the radar forget everybody it tracks.
+class ResetPresenceButton : public button::Button, public Parented<FP2Component> {
+ protected:
+  void press_action() override;
+};
 #endif
 
 class FP2Component : public Component, public uart::UARTDevice {
@@ -157,19 +291,24 @@ class FP2Component : public Component, public uart::UARTDevice {
   SUB_BINARY_SENSOR(presence)
   SUB_BINARY_SENSOR(motion)
   SUB_BINARY_SENSOR(target)
+  SUB_BINARY_SENSOR(fall)
 #endif
 #ifdef USE_SENSOR
   SUB_SENSOR_WITH_DEDUP(target_count, uint8_t)
   SUB_SENSOR_WITH_DEDUP(radar_temperature, int16_t)
+  SUB_SENSOR_WITH_DEDUP(heart_rate, uint8_t)
+  SUB_SENSOR_WITH_DEDUP(breathing_rate, uint8_t)
 #endif
 #ifdef USE_TEXT_SENSOR
   SUB_TEXT_SENSOR(radar_version)
+  SUB_TEXT_SENSOR(sleep_state)
 #endif
 #ifdef USE_SWITCH
   SUB_SWITCH(location_report)
 #endif
 #ifdef USE_BUTTON
   SUB_BUTTON(restart_radar)
+  SUB_BUTTON(reset_presence)
 #endif
 
  public:
@@ -178,29 +317,54 @@ class FP2Component : public Component, public uart::UARTDevice {
   void dump_config() override;
 
   void set_reset_pin(GPIOPin *pin) { this->reset_pin_ = pin; }
+  void set_mode(RadarMode mode) { this->mode_ = mode; }
+  void set_ai_person_detection(bool enabled) { this->ai_person_detection_ = enabled; }
+  void set_fall_sensitivity(uint8_t sensitivity) { this->fall_sensitivity_ = sensitivity; }
+  /// Heights in cm, 0 = leave the radar's own value
+  void set_ceiling_height(uint16_t height) { this->ceiling_height_ = height; }
+  void set_mattress_height(uint16_t height) { this->mattress_height_ = height; }
+  void set_bed(uint16_t width, uint16_t length, uint8_t position) {
+    this->bed_width_ = width;
+    this->bed_length_ = length;
+    this->bed_position_ = position;
+  }
   void set_mounting_position(uint8_t position) { this->mounting_position_ = position; }
   void set_left_right_reverse(bool reverse) { this->left_right_reverse_ = reverse; }
   void set_presence_sensitivity(uint8_t sensitivity) { this->presence_sensitivity_ = sensitivity; }
+#ifdef USE_SELECT
+  void set_presence_sensitivity_select(SensitivitySelect *select) { this->presence_sensitivity_select_ = select; }
+  void set_zone_sensitivity_select(uint8_t zone, SensitivitySelect *select) {
+    select->set_zone_id(zone + 1);
+    this->zones_[zone].sensitivity_select = select;
+  }
+#endif
+#ifdef USE_NUMBER
+  void set_zone_numbers(uint8_t zone, number::Number *x1, number::Number *y1, number::Number *x2, number::Number *y2) {
+    this->zones_[zone].drawn.numbers = {x1, y1, x2, y2};
+  }
+  /// Takes over the area of a zone (0-based) from its numbers
+  void update_zone_area(uint8_t zone);
+  void set_grid_numbers(uint8_t type, number::Number *x1, number::Number *y1, number::Number *x2, number::Number *y2) {
+    this->grids_[type].drawn.numbers = {x1, y1, x2, y2};
+    this->grids_[type].configured = true;
+  }
+  /// Takes over the area of a GridType map from its numbers
+  void update_grid_area(uint8_t type);
+#endif
+  void set_target_update_interval(uint32_t interval_ms) { this->target_interval_ms_ = interval_ms; }
   void set_radar_timeout(uint32_t timeout_ms) { this->radar_timeout_ms_ = timeout_ms; }
   void set_motion_timeout(uint32_t timeout_ms) { this->motion_timeout_ms_ = timeout_ms; }
 #ifdef USE_EVENT
   void set_movement_event(event::Event *evt) { this->movement_event_ = evt; }
+  void set_zone_movement_event(uint8_t zone, event::Event *evt) { this->zones_[zone].movement = evt; }
 #endif
 #ifdef USE_AQARA_FP2_ACCEL
   void set_accel(FP2Accel *accel) { this->accel_ = accel; }
 #endif
 
-  void set_interference_grid(const GridMap &grid) {
-    this->interference_grid_ = grid;
-    this->has_interference_grid_ = true;
-  }
-  void set_exit_grid(const GridMap &grid) {
-    this->exit_grid_ = grid;
-    this->has_exit_grid_ = true;
-  }
-  void set_edge_grid(const GridMap &grid) {
-    this->edge_grid_ = grid;
-    this->has_edge_grid_ = true;
+  void set_grid(uint8_t type, const GridMap &grid) {
+    this->grids_[type].grid = grid;
+    this->grids_[type].configured = true;
   }
 
   void init_zones(uint8_t count) { this->zones_.init(count); }
@@ -221,14 +385,27 @@ class FP2Component : public Component, public uart::UARTDevice {
   void set_target_y_sensor(uint8_t target, sensor::Sensor *s) { this->target_y_sensors_[target].set_sensor(s); }
   void set_target_z_sensor(uint8_t target, sensor::Sensor *s) { this->target_z_sensors_[target].set_sensor(s); }
   void set_target_speed_sensor(uint8_t target, sensor::Sensor *s) { this->target_speed_sensors_[target].set_sensor(s); }
+  void set_target_classification_sensor(uint8_t target, sensor::Sensor *s) {
+    this->target_classification_sensors_[target].set_sensor(s);
+  }
+#endif
+#ifdef USE_TEXT_SENSOR
+  void set_target_posture_text_sensor(uint8_t target, text_sensor::TextSensor *sens) {
+    this->target_posture_text_sensors_[target] = sens;
+    this->posture_reporting_ = true;
+  }
 #endif
 
   void set_location_reporting_enabled(bool enabled);
+  /// Changes the sensitivity (1=low, 2=medium, 3=high) of a zone, or of the whole area with zone id 0
+  void set_sensitivity(uint8_t zone_id, uint8_t sensitivity);
   void restart_radar();
+  void reset_presence();
 
  protected:
   enum class ConfigState : uint8_t {
     CONFIG_STATE_WAIT_HEARTBEAT,  // (re)configure on the next radar heartbeat
+    CONFIG_STATE_SWITCHING_MODE,  // the radar restarts in another mode before it is configured
     CONFIG_STATE_SENDING,         // configuration commands in progress
     CONFIG_STATE_DONE,
   };
@@ -250,23 +427,42 @@ class FP2Component : public Component, public uart::UARTDevice {
   void send_reply_(OpCode type, AttrId attr_id, DataType data_type, const uint8_t *value, uint8_t value_len);
   void send_frame_(const FP2Command &cmd);
   void command_failed_();
+  void write_acknowledged_(bool accepted);
+  /// Goes back to what the radar uses after it did not take the write in `inflight_`
+  void revert_inflight_();
   void revert_location_reporting_();
+#ifdef USE_SELECT
+  void apply_sensitivity_(uint8_t zone_id, uint8_t sensitivity);
+#endif
+  uint8_t &confirmed_sensitivity_(uint8_t zone_id);
+  void revert_sensitivity_(uint8_t zone_id, uint8_t rejected);
 
   // Configuration, generated one step at a time.
+  void handle_heartbeat_();
   void start_configuration_();
+  void start_zone_update_(uint32_t now);
+  void reset_zone_state_(FP2Zone &zone);
   uint8_t config_step_count_() const;
   bool build_config_command_(uint8_t step, FP2Command &cmd) const;
+  bool build_attribute_command_(uint8_t step, FP2Command &cmd) const;
 
   // Radar watchdog.
   void perform_reset_();
   void check_radar_timeout_(uint32_t now);
   void publish_unknown_states_();
+  /// Forgets the configuration, so it is sent again on the next heartbeat.
+  void forget_radar_state_();
+  void check_radar_restart_();
 
   // Frame decoding.
   void handle_incoming_byte_(uint8_t byte);
   void handle_frame_(OpCode op, AttrId attr_id);
   void handle_report_(AttrId attr_id);
+  void handle_zone_report_(AttrId attr_id, uint8_t zone_id, uint8_t state);
   void handle_location_report_();
+  void handle_work_mode_(RadarMode mode);
+  void handle_sleep_data_(const uint8_t *data);
+  void publish_sleep_unknown_();
   void handle_radar_query_(AttrId attr_id);
   void handle_movement_(uint8_t value);
 #ifdef USE_BINARY_SENSOR
@@ -275,15 +471,40 @@ class FP2Component : public Component, public uart::UARTDevice {
 #endif
   // Target sensors, target count and has_target: everything that comes from location reports.
   void publish_location_unknown_();
+  void publish_targets_(uint32_t now);
+#ifdef USE_TEXT_SENSOR
+  void publish_postures_();
+#endif
 
   GPIOPin *reset_pin_{nullptr};
 #ifdef USE_AQARA_FP2_ACCEL
   FP2Accel *accel_{nullptr};
 #endif
 
+  RadarMode mode_{RadarMode::RADAR_MODE_ZONE_DETECTION};
+  RadarMode radar_mode_{RadarMode::RADAR_MODE_UNKNOWN};  // as reported by the radar
+  uint8_t mode_switches_{0};                             // without the radar reporting the mode since
+  bool mode_settling_{false};                            // the radar restarts in the new mode
+  bool mode_awaited_{false};                             // one heartbeat passed without knowing the mode
+  uint32_t mode_switched_ms_{0};
+  bool ai_person_detection_{true};
+  bool posture_reporting_{false};
+  uint8_t fall_sensitivity_{2};
+  uint16_t ceiling_height_{0};
+  uint16_t mattress_height_{0};
+  uint16_t bed_width_{0};
+  uint16_t bed_length_{0};
+  uint8_t bed_position_{0};
+  bool vitals_known_{false};
+  uint32_t vitals_ms_{0};
   uint8_t mounting_position_{0x01};
   bool left_right_reverse_{false};
   uint8_t presence_sensitivity_{2};
+  uint8_t presence_sensitivity_confirmed_{0};
+#ifdef USE_SELECT
+  SensitivitySelect *presence_sensitivity_select_{nullptr};
+#endif
+  uint32_t target_interval_ms_{0};
   uint32_t radar_timeout_ms_{0};
   uint32_t motion_timeout_ms_{0};
 #ifdef USE_BINARY_SENSOR
@@ -293,17 +514,13 @@ class FP2Component : public Component, public uart::UARTDevice {
   event::Event *movement_event_{nullptr};
 #endif
 
-  GridMap interference_grid_{};
-  GridMap exit_grid_{};
-  GridMap edge_grid_{};
-  bool has_interference_grid_{false};
-  bool has_exit_grid_{false};
-  bool has_edge_grid_{false};
+  std::array<LabelGrid, GRID_TYPE_COUNT> grids_{};
 
   FixedVector<FP2Zone> zones_;
 
   ConfigState config_state_{ConfigState::CONFIG_STATE_WAIT_HEARTBEAT};
   uint8_t config_step_{0};
+  uint32_t zones_changed_ms_{0};
   // Without a location_report switch, target locations are always reported.
   bool location_reporting_active_{true};
   // Last state the radar acknowledged; a failed write returns to it.
@@ -312,6 +529,7 @@ class FP2Component : public Component, public uart::UARTDevice {
   bool reset_pending_{false};  // boot reset waits for the accelerometer
   uint32_t setup_ms_{0};
   uint32_t last_rx_ms_{0};
+  uint32_t configured_ms_{0};  // start of the last configuration
 
   // Ring buffer of runtime writes, plus the write currently awaiting an ACK.
   std::array<FP2Command, CMD_QUEUE_SIZE> queue_{};
@@ -340,7 +558,16 @@ class FP2Component : public Component, public uart::UARTDevice {
   std::array<sensor::SensorWithDedup<int16_t>, MAX_TARGETS> target_y_sensors_{};
   std::array<sensor::SensorWithDedup<int16_t>, MAX_TARGETS> target_z_sensors_{};
   std::array<sensor::SensorWithDedup<int16_t>, MAX_TARGETS> target_speed_sensors_{};
+  std::array<sensor::SensorWithDedup<uint8_t>, MAX_TARGETS> target_classification_sensors_{};
 #endif
+#ifdef USE_TEXT_SENSOR
+  std::array<text_sensor::TextSensor *, MAX_TARGETS> target_posture_text_sensors_{};
+#endif
+  // Last location report, published at most every target_interval_ms_.
+  std::array<Target, MAX_TARGETS> targets_{};
+  uint8_t target_records_{0};
+  bool targets_pending_{false};
+  uint32_t targets_published_ms_{0};
 };
 
 }  // namespace esphome::aqara_fp2

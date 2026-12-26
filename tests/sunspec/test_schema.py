@@ -1,6 +1,7 @@
 """Schema validation tests — run without hardware, requires esphome installed."""
 
 from collections.abc import Callable
+import importlib
 from types import ModuleType
 
 import pytest
@@ -119,6 +120,32 @@ def test_only_one_write_back_path(schema: Callable[[ConfigType], ConfigType]) ->
         )
 
 
+def test_power_limit_multiply_needs_register(
+    schema: Callable[[ConfigType], ConfigType],
+) -> None:
+    register = {"modbus_controller_id": "modbus_master", "power_limit_register": 3051}
+    assert schema({**MINIMAL, **register, "power_limit_multiply": 100})
+    with pytest.raises(cv.Invalid, match="power_limit_register"):
+        schema({**MINIMAL, "power_limit_multiply": 100})
+    # 100 % times the factor must fit the register
+    with pytest.raises(cv.Invalid):
+        schema({**MINIMAL, **register, "power_limit_multiply": 656})
+
+
+def test_restore_full_power_needs_a_write_back(
+    schema: Callable[[ConfigType], ConfigType],
+) -> None:
+    with pytest.raises(cv.Invalid, match="restore_full_power_after"):
+        schema({**MINIMAL, "restore_full_power_after": "5min"})
+    assert schema(
+        {
+            **MINIMAL,
+            "restore_full_power_after": "5min",
+            "power_limit_number_id": "power_limit",
+        }
+    )
+
+
 def _final_validate(sunspec: ModuleType, full_config: dict, config: dict) -> None:
     token = fv.full_config.set(full_config)
     try:
@@ -199,3 +226,50 @@ def test_sockets_registered(schema: Callable[[ConfigType], ConfigType]) -> None:
     schema({**MINIMAL, "port": 1502})  # default max_connections: 4
     assert CORE.data[socket.KEY_SOCKET_CONSUMERS_TCP] == {"sunspec": 7}
     assert CORE.data[socket.KEY_SOCKET_CONSUMERS_TCP_LISTEN] == {"sunspec": 2}
+
+
+def test_strings_schema(schema: Callable[[ConfigType], ConfigType]) -> None:
+    config = schema({**MINIMAL, "strings": [{"power": "east"}]})
+    assert config["strings"][0]["name"] == ""
+    with pytest.raises(cv.Invalid, match="at least one"):
+        schema({**MINIMAL, "strings": [{"name": "East"}]})
+    with pytest.raises(cv.Invalid):
+        schema({**MINIMAL, "strings": [{"name": "x" * 17, "power": "east"}]})
+    with pytest.raises(cv.Invalid):
+        schema({**MINIMAL, "strings": [{"power": "east"}] * 9})
+
+
+def test_limit_feedback_needs_a_write_back(
+    schema: Callable[[ConfigType], ConfigType],
+) -> None:
+    feedback = {"power_limit_feedback": "reported_limit"}
+    with pytest.raises(cv.Invalid, match="power_limit_feedback"):
+        schema({**MINIMAL, **feedback})
+    write_back = {"power_limit_number_id": "power_limit"}
+    assert schema({**MINIMAL, **write_back, **feedback})
+    with pytest.raises(cv.Invalid, match="power_limit_feedback_delay"):
+        schema({**MINIMAL, **write_back, "power_limit_feedback_delay": "30s"})
+
+
+def test_limit_mismatch_needs_feedback(sunspec: ModuleType) -> None:
+    module = importlib.import_module("components.sunspec.binary_sensor")
+
+    class Full(dict):
+        def get_path_for_id(self, _id: ID) -> list[object]:
+            return ["sunspec", 0, "id"]
+
+        def get_config_for_path(self, path: list[object]) -> ConfigType:
+            return self[path[0]][path[1]]
+
+    def validate(hub: ConfigType) -> None:
+        token = fv.full_config.set(Full(sunspec=[hub]))
+        try:
+            module.FINAL_VALIDATE_SCHEMA(
+                {"sunspec_id": ID("server"), "limit_mismatch": {}}
+            )
+        finally:
+            fv.full_config.reset(token)
+
+    with pytest.raises(cv.Invalid, match="power_limit_feedback"):
+        validate({"id": ID("server")})
+    validate({"id": ID("server"), "power_limit_feedback": ID("reported")})

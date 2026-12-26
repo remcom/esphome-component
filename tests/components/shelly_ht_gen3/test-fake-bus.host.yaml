@@ -11,6 +11,9 @@ external_components:
       type: local
       path: ../../fake_components
 
+api:
+  port: 6066
+
 i2c: []
 
 fake_i2c:
@@ -51,6 +54,32 @@ esphome:
             id(temperature).publish_state(-12.3);
             id(humidity).publish_state(81);
 
+button:
+  - platform: template
+    name: Unknown readings
+    on_press:
+      - lambda: |-
+          id(temperature).publish_state(NAN);
+          id(humidity).publish_state(NAN);
+  - platform: template
+    name: Hot
+    on_press:
+      - lambda: |-
+          id(temperature).publish_state(112.4);
+          id(humidity).publish_state(12);
+  - platform: template
+    name: Slightly hotter
+    on_press:
+      - lambda: id(temperature).publish_state(112.7);
+  - platform: template
+    name: Hotter
+    on_press:
+      - lambda: id(temperature).publish_state(112.9);
+  - platform: template
+    name: Drain battery
+    on_press:
+      - lambda: id(battery_adc).set_voltage(1.8);  # 4.07 V: 4 %
+
 shelly_ht_gen3:
   id: ht
   i2c_id: i2c_bus
@@ -60,7 +89,9 @@ shelly_ht_gen3:
     inverted: true  # host pins read low: never busy
   temperature_sensor: temperature
   humidity_sensor: humidity
+  temperature_min_change: 0.5°C
   battery:
     adc_sensor: battery_adc
     presence_sensor: battery_presence
     power_enable: battery_power_enable
+    update_interval: 1s

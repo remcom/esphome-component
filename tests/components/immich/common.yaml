@@ -1,3 +1,6 @@
+time:
+  - platform: sntp
+
 http_request:
 
 image:
@@ -12,9 +15,25 @@ immich:
   id: my_immich
   url: http://immich.local:2283
   api_key: TestApiKey123
-  album_id: 9c5e2bd7-3b0f-4bb1-90b4-4a2e0e6a7b3d
+  album_id:
+    - 9c5e2bd7-3b0f-4bb1-90b4-4a2e0e6a7b3d
+    - 1d2c3b4a-5f6e-4a7b-8c9d-0e1f2a3b4c5d
+  person_id: 4b0e7c52-9d1f-4c8a-a3e6-1f2d3c4b5a69
+  favorites: true
+  on_this_day:
+    years: 30
+    days: 3
+    fallback: false
   image_id: slideshow_image
   update_interval: 30s
+
+text_sensor:
+  - platform: immich
+    photo_date:
+      name: Photo date
+      format: "%d-%m-%Y"
+    photo_location:
+      name: Photo location
 
 esphome:
   on_boot:
@@ -26,3 +45,6 @@ esphome:
             immich.is_running: my_immich
           then:
             - immich.stop: my_immich
+      - immich.set_album:
+          id: my_immich
+          album_id: !lambda return "1d2c3b4a-5f6e-4a7b-8c9d-0e1f2a3b4c5d";

@@ -28,6 +28,7 @@ def test_battery_defaults(shelly: ModuleType) -> None:
     assert result["divider"] == pytest.approx(2.263)
     assert result["empty_voltage"] == pytest.approx(4.0)
     assert result["full_voltage"] == pytest.approx(6.0)
+    assert result["low_level"] == pytest.approx(0.1)
     assert result["update_interval"].total_milliseconds == 15000
 
 
@@ -81,6 +82,7 @@ def full_config(hub_config: ConfigType) -> Iterator[None]:
         ("sensor", "battery_voltage"),
         ("sensor", "battery_level"),
         ("binary_sensor", "external_power"),
+        ("binary_sensor", "low_battery"),
     ],
 )
 def test_battery_entities_need_battery_block(

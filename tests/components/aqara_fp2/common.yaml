@@ -6,6 +6,7 @@ aqara_fp2:
   left_right_reverse: false
   presence_sensitivity: medium
   motion_timeout: 1s
+  target_update_interval: 1s
   interference_grid: |-
     . . . . . . . . . . . . . .
     . . . . . . . . . . . . . .
@@ -38,6 +39,62 @@ aqara_fp2:
         . . . . . . . . . . . . . .
         . . . . . . . . . . . . . .
         . . . . . . . . . . . . . .
+    - sensitivity: medium  # drawn with the numbers below
+
+number:
+  - platform: aqara_fp2
+    interference_area:
+      x1:
+        id: fan_x1
+        name: Fan X1
+      y1:
+        id: fan_y1
+        name: Fan Y1
+      x2:
+        id: fan_x2
+        name: Fan X2
+      y2:
+        id: fan_y2
+        name: Fan Y2
+    room_area:
+      x1:
+        id: room_x1
+        name: Room X1
+      y1:
+        id: room_y1
+        name: Room Y1
+      x2:
+        id: room_x2
+        name: Room X2
+      y2:
+        id: room_y2
+        name: Room Y2
+    zone_1:
+      x1:
+        id: sofa_x1
+        name: Sofa X1
+      y1:
+        id: sofa_y1
+        name: Sofa Y1
+      x2:
+        id: sofa_x2
+        name: Sofa X2
+      y2:
+        id: sofa_y2
+        name: Sofa Y2
+    zone_2:
+      x1:
+        id: desk_x1
+        name: Desk X1
+      y1:
+        id: desk_y1
+        name: Desk Y1
+      x2:
+        id: desk_x2
+        name: Desk X2
+      y2:
+        id: desk_y2
+        name: Desk Y2
 
 binary_sensor:
   - platform: aqara_fp2
@@ -52,6 +109,9 @@ binary_sensor:
         name: Sofa presence
       motion:
         name: Sofa motion
+    zone_2:
+      presence:
+        name: Desk presence
 
 sensor:
   - platform: aqara_fp2
@@ -68,11 +128,15 @@ sensor:
         name: Target 1 Z
       speed:
         name: Target 1 speed
+      classification:
+        name: Target 1 classification
 
 button:
   - platform: aqara_fp2
     restart_radar:
       name: Restart radar
+    reset_presence:
+      name: Reset presence
 
 event:
   - platform: aqara_fp2
@@ -82,11 +146,31 @@ event:
         - logger.log:
             format: "Movement event %s"
             args: [event_type.c_str()]
+    zone_1:
+      movement:
+        name: Sofa movement
+        on_event:
+          - logger.log:
+              format: "Sofa event %s"
+              args: [event_type.c_str()]
+
+select:
+  - platform: aqara_fp2
+    presence_sensitivity:
+      id: presence_sensitivity
+      name: Presence sensitivity
+    zone_1:
+      sensitivity:
+        id: sofa_sensitivity
+        name: Sofa sensitivity
 
 text_sensor:
   - platform: aqara_fp2
     radar_version:
       name: Radar version
+    target_1:
+      posture:
+        name: Target 1 posture
 
 switch:
   - platform: aqara_fp2

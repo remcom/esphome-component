@@ -37,6 +37,17 @@ sensor:
     id: energy_returned_tariff2
     lambda: return 400.0;
     update_interval: 1s
+  - platform: template
+    id: grid_frequency
+    lambda: return 49.91;
+    update_interval: 1s
+
+binary_sensor:
+  - platform: grid_meter
+    client_connected:
+      name: Client connected
+    data_valid:
+      name: Data valid
 
 grid_meter:
   power_import: power_delivered
@@ -47,5 +58,6 @@ grid_meter:
   energy_import_t2: energy_delivered_tariff2
   energy_export_t1: energy_returned_tariff1
   energy_export_t2: energy_returned_tariff2
+  frequency: grid_frequency
   port: ${modbus_port}
   serial_number: "TEST0001"

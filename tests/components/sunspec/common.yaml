@@ -36,6 +36,30 @@ sensor:
     id: dc_current
     lambda: return 6.84;
     update_interval: 5s
+  - platform: template
+    id: apparent_power
+    lambda: return 2550.0;
+    update_interval: 5s
+  - platform: template
+    id: reactive_power
+    lambda: return -500.0;
+    update_interval: 5s
+  - platform: template
+    id: power_factor
+    lambda: return -0.98;
+    update_interval: 5s
+  - platform: sunspec
+    power_limit:
+      name: Power limit
+    connected_clients:
+      name: SunSpec clients
+
+binary_sensor:
+  - platform: template
+    id: inverter_fault
+  - platform: sunspec
+    limiting:
+      name: Power limited
 
 sunspec:
   - id: sunspec_server
@@ -53,6 +77,10 @@ sunspec:
     dc_power: dc_power
     dc_voltage: dc_voltage
     dc_current: dc_current
+    apparent_power: apparent_power
+    reactive_power: reactive_power
+    power_factor: power_factor
+    fault: inverter_fault
     on_power_limit:
       - logger.log:
           format: "Power limit %.2f%% (enabled: %d)"
