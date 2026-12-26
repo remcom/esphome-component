@@ -3,7 +3,7 @@
 Releases are tagged `<year>.<month>.<patch>`, after the ESPHome release they are built for. The full notes
 of each release are on [GitHub](https://github.com/remcom/esphome-component/releases).
 
-## 2026.12.1 (unreleased)
+## 2026.12.1 (2026-12-26)
 
 ### Before you upgrade
 
