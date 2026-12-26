@@ -21,6 +21,9 @@
 #ifdef USE_EVENT
 #include "esphome/components/event/event.h"
 #endif
+#ifdef USE_SELECT
+#include "esphome/components/select/select.h"
+#endif
 #ifdef USE_SWITCH
 #include "esphome/components/switch/switch.h"
 #endif
@@ -123,10 +126,35 @@ struct MotionTimer {
   bool active{false};
 };
 
+class FP2Component;
+
+#ifdef USE_SELECT
+// Sensitivity of the whole detection area or of one zone. The choice is stored and replaces the
+// configured value at the next boot.
+class SensitivitySelect : public select::Select, public Parented<FP2Component> {
+ public:
+  void set_zone_id(uint8_t zone_id) { this->zone_id_ = zone_id; }
+  /// Stored sensitivity, or `configured` without one
+  uint8_t restore(uint8_t configured);
+  /// Shows and stores a sensitivity
+  void save(uint8_t sensitivity);
+
+ protected:
+  void control(size_t index) override;
+
+  ESPPreferenceObject pref_;
+  uint8_t zone_id_{0};  // 0 = whole area
+};
+#endif
+
 // A user-defined detection zone. Its radar zone id is its index + 1.
 struct FP2Zone {
   GridMap grid;
-  uint8_t sensitivity;  // 1=low, 2=medium, 3=high
+  uint8_t sensitivity;               // 1=low, 2=medium, 3=high
+  uint8_t sensitivity_confirmed{0};  // last one the radar acknowledged, 0 = none yet
+#ifdef USE_SELECT
+  SensitivitySelect *sensitivity_select{nullptr};
+#endif
 #ifdef USE_BINARY_SENSOR
   binary_sensor::BinarySensor *presence{nullptr};
   binary_sensor::BinarySensor *motion{nullptr};
@@ -134,7 +162,15 @@ struct FP2Zone {
 #endif
 };
 
-class FP2Component;
+#ifdef USE_SENSOR
+// Position (cm) and speed of one target in a location report.
+struct TargetPosition {
+  int16_t x;
+  int16_t y;
+  int16_t z;
+  int16_t speed;
+};
+#endif
 
 #ifdef USE_SWITCH
 // Switch that enables or disables live target-location reporting on the radar.
@@ -181,6 +217,14 @@ class FP2Component : public Component, public uart::UARTDevice {
   void set_mounting_position(uint8_t position) { this->mounting_position_ = position; }
   void set_left_right_reverse(bool reverse) { this->left_right_reverse_ = reverse; }
   void set_presence_sensitivity(uint8_t sensitivity) { this->presence_sensitivity_ = sensitivity; }
+#ifdef USE_SELECT
+  void set_presence_sensitivity_select(SensitivitySelect *select) { this->presence_sensitivity_select_ = select; }
+  void set_zone_sensitivity_select(uint8_t zone, SensitivitySelect *select) {
+    select->set_zone_id(zone + 1);
+    this->zones_[zone].sensitivity_select = select;
+  }
+#endif
+  void set_target_update_interval(uint32_t interval_ms) { this->target_interval_ms_ = interval_ms; }
   void set_radar_timeout(uint32_t timeout_ms) { this->radar_timeout_ms_ = timeout_ms; }
   void set_motion_timeout(uint32_t timeout_ms) { this->motion_timeout_ms_ = timeout_ms; }
 #ifdef USE_EVENT
@@ -224,6 +268,8 @@ class FP2Component : public Component, public uart::UARTDevice {
 #endif
 
   void set_location_reporting_enabled(bool enabled);
+  /// Changes the sensitivity (1=low, 2=medium, 3=high) of a zone, or of the whole area with zone id 0
+  void set_sensitivity(uint8_t zone_id, uint8_t sensitivity);
   void restart_radar();
 
  protected:
@@ -251,6 +297,11 @@ class FP2Component : public Component, public uart::UARTDevice {
   void send_frame_(const FP2Command &cmd);
   void command_failed_();
   void revert_location_reporting_();
+#ifdef USE_SELECT
+  void apply_sensitivity_(uint8_t zone_id, uint8_t sensitivity);
+#endif
+  uint8_t &confirmed_sensitivity_(uint8_t zone_id);
+  void revert_sensitivity_(uint8_t zone_id, uint8_t rejected);
 
   // Configuration, generated one step at a time.
   void start_configuration_();
@@ -261,6 +312,9 @@ class FP2Component : public Component, public uart::UARTDevice {
   void perform_reset_();
   void check_radar_timeout_(uint32_t now);
   void publish_unknown_states_();
+  /// Forgets the configuration, so it is sent again on the next heartbeat.
+  void forget_radar_state_();
+  void check_radar_restart_();
 
   // Frame decoding.
   void handle_incoming_byte_(uint8_t byte);
@@ -275,6 +329,9 @@ class FP2Component : public Component, public uart::UARTDevice {
 #endif
   // Target sensors, target count and has_target: everything that comes from location reports.
   void publish_location_unknown_();
+#ifdef USE_SENSOR
+  void publish_targets_(uint32_t now);
+#endif
 
   GPIOPin *reset_pin_{nullptr};
 #ifdef USE_AQARA_FP2_ACCEL
@@ -284,6 +341,11 @@ class FP2Component : public Component, public uart::UARTDevice {
   uint8_t mounting_position_{0x01};
   bool left_right_reverse_{false};
   uint8_t presence_sensitivity_{2};
+  uint8_t presence_sensitivity_confirmed_{0};
+#ifdef USE_SELECT
+  SensitivitySelect *presence_sensitivity_select_{nullptr};
+#endif
+  uint32_t target_interval_ms_{0};
   uint32_t radar_timeout_ms_{0};
   uint32_t motion_timeout_ms_{0};
 #ifdef USE_BINARY_SENSOR
@@ -312,6 +374,7 @@ class FP2Component : public Component, public uart::UARTDevice {
   bool reset_pending_{false};  // boot reset waits for the accelerometer
   uint32_t setup_ms_{0};
   uint32_t last_rx_ms_{0};
+  uint32_t configured_ms_{0};  // start of the last configuration
 
   // Ring buffer of runtime writes, plus the write currently awaiting an ACK.
   std::array<FP2Command, CMD_QUEUE_SIZE> queue_{};
@@ -340,6 +403,11 @@ class FP2Component : public Component, public uart::UARTDevice {
   std::array<sensor::SensorWithDedup<int16_t>, MAX_TARGETS> target_y_sensors_{};
   std::array<sensor::SensorWithDedup<int16_t>, MAX_TARGETS> target_z_sensors_{};
   std::array<sensor::SensorWithDedup<int16_t>, MAX_TARGETS> target_speed_sensors_{};
+  // Last location report, published at most every target_interval_ms_.
+  std::array<TargetPosition, MAX_TARGETS> targets_{};
+  uint8_t target_records_{0};
+  bool targets_pending_{false};
+  uint32_t targets_published_ms_{0};
 #endif
 };
 

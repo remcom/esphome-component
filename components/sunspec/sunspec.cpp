@@ -16,6 +16,7 @@ ESPHOME_LOG_TAG(TAG, "sunspec");
 
 // Re-forward an unchanged power limit this often, so a write the inverter missed is retried
 static constexpr uint32_t LIMIT_REFRESH_MS = 300000;
+static constexpr const char *RESTORE_TIMER = "restore_full_power";
 #ifdef USE_SUNSPEC_MODBUS_CONTROLLER
 // First retry of a failed limit write; the delay doubles up to LIMIT_REFRESH_MS (inverters are offline at night)
 static constexpr uint32_t LIMIT_RETRY_MS = 5000;
@@ -133,13 +134,19 @@ void SunspecComponent::init_static_registers_() {
   this->set_reg_(40085, sunssf(this->power_sf_));  // W_SF
   // 40086: Hz -- updated in update_slot_()
   this->set_reg_(40087, sunssf(-2));  // Hz_SF = -2
-  // 40088-40093: VA/VAr/PF and their SFs -- int16 "not implemented"
+  // 40088-40093: VA/VAr/PF and their SFs -- int16 "not implemented" unless configured
   for (uint16_t addr = 40088; addr <= 40093; addr++)
     this->set_reg_(addr, NI_INT16);
-  this->set_reg_(40094, 0);          // WH high -- updated in update_slot_()
-  this->set_reg_(40095, 0);          // WH low
-  this->set_reg_(40096, 0);          // WH_SF = 0
-  this->set_reg_(40097, NI_UINT16);  // DCA -- updated in update_slot_() if configured
+  if (this->sensors_[SLOT_APPARENT_POWER] != nullptr)
+    this->set_reg_(40089, sunssf(this->power_sf_));  // VA_SF
+  if (this->sensors_[SLOT_REACTIVE_POWER] != nullptr)
+    this->set_reg_(40091, sunssf(this->power_sf_));  // VAr_SF
+  if (this->sensors_[SLOT_POWER_FACTOR] != nullptr)
+    this->set_reg_(40093, sunssf(-2));  // PF_SF (PF is in percent)
+  this->set_reg_(40094, 0);             // WH high -- updated in update_slot_()
+  this->set_reg_(40095, 0);             // WH low
+  this->set_reg_(40096, 0);             // WH_SF = 0
+  this->set_reg_(40097, NI_UINT16);     // DCA -- updated in update_slot_() if configured
   this->set_reg_(40098, this->sensors_[SLOT_DC_CURRENT] != nullptr ? sunssf(-2) : NI_INT16);             // DCA_SF
   this->set_reg_(40099, NI_UINT16);                                                                      // DCV
   this->set_reg_(40100, this->sensors_[SLOT_DC_VOLTAGE] != nullptr ? sunssf(-1) : NI_INT16);             // DCV_SF
@@ -241,6 +248,13 @@ void SunspecComponent::setup() {
       this->slot_fresh_[slot] = true;
     this->update_slot_(slot);
   }
+#ifdef USE_SUNSPEC_FAULT
+  if (this->fault_ != nullptr) {
+    // Not add_on_state_callback(), which skips the first state: a fault that is there at boot
+    this->fault_->add_full_state_callback(
+        [this](const optional<bool> &, const optional<bool> &) { this->update_slot_(SLOT_AC_POWER); });
+  }
+#endif
 
   this->clients_ = std::make_unique<Client[]>(this->max_connections_);
 
@@ -277,6 +291,18 @@ void SunspecComponent::setup() {
 
   if (this->stale_timeout_ms_ > 0)
     this->set_interval(1000, [this]() { this->check_stale_slots_(); });
+
+  // The inverter keeps its limit across our reboot while WMaxLim_Ena starts at 0, so nobody would
+  // lift it. A limit command that arrives first cancels this.
+  if (this->restore_full_power_ms_.has_value()) {
+    this->set_timeout(RESTORE_TIMER, *this->restore_full_power_ms_, [this]() {
+      ESP_LOGI(TAG, "No limit command since boot, restoring full power");
+      this->apply_power_limit_();
+    });
+  }
+
+  this->publish_connected_clients_();
+  this->publish_power_limit_();
 
   ESP_LOGI(TAG, "SunSpec Modbus TCP server listening on port %u", this->port_);
 }
@@ -315,6 +341,21 @@ void SunspecComponent::dump_config() {
   LOG_SENSOR("  ", "DC Power", this->sensors_[SLOT_DC_POWER]);
   LOG_SENSOR("  ", "DC Voltage", this->sensors_[SLOT_DC_VOLTAGE]);
   LOG_SENSOR("  ", "DC Current", this->sensors_[SLOT_DC_CURRENT]);
+  LOG_SENSOR("  ", "Apparent Power", this->sensors_[SLOT_APPARENT_POWER]);
+  LOG_SENSOR("  ", "Reactive Power", this->sensors_[SLOT_REACTIVE_POWER]);
+  LOG_SENSOR("  ", "Power Factor", this->sensors_[SLOT_POWER_FACTOR]);
+#ifdef USE_SUNSPEC_FAULT
+  LOG_BINARY_SENSOR("  ", "Fault", this->fault_);
+#endif
+  LOG_SENSOR_WITH_DEDUP("  ", "Power Limit", this->power_limit_sensor_);
+  LOG_SENSOR_WITH_DEDUP("  ", "Connected Clients", this->connected_clients_sensor_);
+#ifdef USE_BINARY_SENSOR
+  LOG_BINARY_SENSOR("  ", "Limiting", this->limiting_binary_sensor_);
+#endif
+  if (this->default_revert_ms_ != 0)
+    ESP_LOGCONFIG(TAG, "  Default revert timeout: %" PRIu32 " s", this->default_revert_ms_ / 1000);
+  if (this->restore_full_power_ms_.has_value())
+    ESP_LOGCONFIG(TAG, "  Restore full power after: %" PRIu32 " s", *this->restore_full_power_ms_ / 1000);
 
   bool write_back = false;
 #ifdef USE_SUNSPEC_POWER_LIMIT_NUMBER
@@ -325,7 +366,8 @@ void SunspecComponent::dump_config() {
 #endif
 #ifdef USE_SUNSPEC_MODBUS_CONTROLLER
   if (this->controller_ != nullptr) {
-    ESP_LOGCONFIG(TAG, "  Power limit write-back: Modbus register %u", this->power_limit_register_);
+    ESP_LOGCONFIG(TAG, "  Power limit write-back: Modbus register %u (%% x %u)", this->power_limit_register_,
+                  this->power_limit_multiply_);
     write_back = true;
   }
 #endif
@@ -400,6 +442,7 @@ void SunspecComponent::accept_clients_(uint32_t now) {
     slot->buf_len = 0;
     slot->last_recv_ms = now;
     ESP_LOGD(TAG, "Client %u connected from %s", this->client_index_(*slot), peer);
+    this->publish_connected_clients_();
   }
 }
 
@@ -409,6 +452,16 @@ void SunspecComponent::close_client_(Client &c) {
   ESP_LOGD(TAG, "Closing client %u", this->client_index_(c));
   c.sock = nullptr;
   c.buf_len = 0;
+  this->publish_connected_clients_();
+}
+
+void SunspecComponent::publish_connected_clients_() {
+  uint8_t count = 0;
+  for (uint8_t i = 0; i < this->max_connections_; i++) {
+    if (this->clients_[i].sock != nullptr)
+      count++;
+  }
+  this->connected_clients_sensor_.publish_state_if_not_dup(count);
 }
 
 // ---------- sensor updates (event-driven) ----------
@@ -418,10 +471,14 @@ void SunspecComponent::update_slot_(uint8_t slot) {
     case SLOT_AC_POWER: {
       float pwr = this->fresh_state_(SLOT_AC_POWER);
       this->set_reg_(40084, to_sf(pwr, this->power_sf_));
-      // Inverter state: no fresh power data -> Off; producing -> MPPT; else Sleeping
+      // Inverter state: no fresh power data -> Off; fault; producing -> MPPT; else Sleeping
       uint16_t st = ST_OFF;
       if (!std::isnan(pwr))
         st = (pwr > 5.0f) ? ST_MPPT : ST_SLEEPING;
+#ifdef USE_SUNSPEC_FAULT
+      if (st != ST_OFF && this->fault_ != nullptr && this->fault_->has_state() && this->fault_->state)
+        st = ST_FAULT;
+#endif
       this->set_reg_(40108, st);
       // Derived current depends on power
       if (this->sensors_[SLOT_AC_CURRENT] == nullptr && this->model_id_ == 101)
@@ -500,6 +557,16 @@ void SunspecComponent::update_slot_(uint8_t slot) {
     case SLOT_DC_CURRENT:
       if (this->sensors_[slot] != nullptr)
         this->set_reg_(40097, to_u16_sf(this->fresh_state_(slot), -2));
+      break;
+    case SLOT_APPARENT_POWER:
+      this->set_reg_(40088, to_sf(this->fresh_state_(slot), this->power_sf_));
+      break;
+    case SLOT_REACTIVE_POWER:
+      this->set_reg_(40090, to_sf(this->fresh_state_(slot), this->power_sf_));
+      break;
+    case SLOT_POWER_FACTOR:
+      // PF is in percent (SF=-2), the sensor reports -1 to 1
+      this->set_reg_(40092, to_sf(this->fresh_state_(slot) * 100.0f, -2));
       break;
     default:
       break;
@@ -742,23 +809,31 @@ void SunspecComponent::send_exception_(Client &c, uint16_t txid, uint8_t uid, ui
 // ---------- power limit ----------
 
 void SunspecComponent::on_limit_command_() {
-  // WMaxLimPct_RvrtTms (seconds; 0 or "not implemented" = no revert): every limit
-  // command restarts the timer, so the limit lapses only when commands stop arriving
-  uint16_t rvrt_s = this->get_reg_(REG_WMAXLIMPCT_RVRTTMS);
-  if (this->get_power_limit_enabled() && rvrt_s != 0 && rvrt_s != NI_UINT16) {
-    this->revert_start_ms_ = App.get_loop_component_start_time();
-    this->revert_after_ms_ = rvrt_s * 1000u;
-  } else {
-    this->revert_after_ms_ = 0;
-  }
+  this->cancel_timeout(RESTORE_TIMER);
+  // WMaxLimPct_RvrtTms (seconds; 0 = no revert, "not implemented" = never written, use the default):
+  // every limit command restarts the timer, so the limit lapses only when commands stop arriving
+  const uint16_t rvrt_s = this->get_reg_(REG_WMAXLIMPCT_RVRTTMS);
+  this->revert_start_ms_ = App.get_loop_component_start_time();
+  this->revert_after_ms_ = 0;  // no revert
+  if (this->get_power_limit_enabled())
+    this->revert_after_ms_ = rvrt_s == NI_UINT16 ? this->default_revert_ms_ : rvrt_s * 1000u;
   this->apply_power_limit_();
 }
 
 void SunspecComponent::apply_power_limit_() {
   const bool enabled = this->get_power_limit_enabled();
   const float pct = this->get_power_limit_pct();
+  this->publish_power_limit_();
   this->power_limit_callback_.call(pct, enabled);
   this->forward_power_limit_();
+}
+
+void SunspecComponent::publish_power_limit_() {
+  const bool enabled = this->get_power_limit_enabled();
+  this->power_limit_sensor_.publish_state_if_not_dup(enabled ? this->get_power_limit_pct() : 100.0f);
+#ifdef USE_BINARY_SENSOR
+  PUBLISH_STATE(this->limiting_binary_sensor_, enabled && this->get_reg_(REG_WMAXLIMPCT) < WMAXLIMPCT_MAX);
+#endif
 }
 
 void SunspecComponent::forward_power_limit_() {
@@ -795,8 +870,9 @@ void SunspecComponent::forward_power_limit_() {
 #ifdef USE_SUNSPEC_MODBUS_CONTROLLER
   if (this->controller_ != nullptr) {
     this->cancel_timeout(LIMIT_RETRY_TIMER);
-    // Direct Modbus register write; 100 restores full power
-    uint16_t write_val = enabled ? static_cast<uint16_t>(std::lround(pct)) : 100;
+    // Direct Modbus register write; 100 % restores full power
+    const auto write_val =
+        static_cast<uint16_t>(std::lround((enabled ? pct : 100.0f) * static_cast<float>(this->power_limit_multiply_)));
     if (!this->limit_writer_.write_single_register(this->power_limit_register_, write_val))
       this->on_limit_write_failed_("refused by the Modbus bus (queue full?)");
     return;

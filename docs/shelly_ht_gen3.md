@@ -44,6 +44,11 @@ configuration is not compatible with the original components.
 - **Battery read without blocking.** The divider settle time is a timeout instead of a `delay()`; drawing
   waits for it (10 ms), so the first drawing of a wake has the battery level.
 - **Below -9.9 degrees** the temperature is shown in whole degrees (`-12`): the sign takes a digit.
+- **From 100 degrees** (Fahrenheit) the temperature is shown in whole degrees; the original stopped at 99.9.
+- **Unknown readings are shown as dashes** instead of leaving the last reading on the display.
+- **Low battery warning**, and optional minimum changes before a redraw.
+- **Wakes without Wi-Fi wait for the sensor** (`reading_timeout`) and show a fresh reading instead of
+  the previous one.
 - **Siekoo font removed.** Its license (CC-BY-NC-ND-4.0) does not allow modified copies; `seg7alpha` is
   the default.
 - **ESPHome 2026.12 conventions** (naming, `constexpr`, `sensor_schema` presets, deep sleep wake cause
@@ -56,7 +61,7 @@ configuration is not compatible with the original components.
 
 ```yaml
 external_components:
-  - source: github://remcom/esphome-component@main
+  - source: github://remcom/esphome-component@2026.12.1
     components: [shelly_ht_gen3]
 ```
 
@@ -69,6 +74,8 @@ config needs the stock partition layout (`HTG3-stock.csv` in the upstream reposi
 UART0 (`logger: hardware_uart: UART0`).
 
 ## Configuration
+
+A complete device configuration: [`examples/shelly_ht_gen3/shelly-ht-gen3.yaml`](../examples/shelly_ht_gen3/shelly-ht-gen3.yaml).
 
 ```yaml
 i2c:
@@ -157,7 +164,10 @@ shelly_ht_gen3:
 | `update_interval` | `1s` | How often the readings are checked; the panel only refreshes when something shown changes |
 | `full_update_every` | `10` | Full (ghost-clearing) refresh every N refreshes, counted across deep sleep; 0 = never |
 | `ghost_clear_interval` | `30min` | Full refresh after this time awake (always-on only: the uptime restarts every wake); 0 = never |
-| `wifi_update_every` | `5` | Deep sleep: connect Wi-Fi only every Nth wake (and on every button wake); on other wakes the component keeps Wi-Fi from starting and redraws with the last reading. 0 = every wake |
+| `wifi_update_every` | `5` | Deep sleep: connect Wi-Fi only every Nth wake (and on every button wake); on other wakes the component keeps Wi-Fi from starting. 0 = every wake |
+| `reading_timeout` | `2s` | On a wake without Wi-Fi: how long to wait for the first temperature and humidity before the last reading is drawn instead. Drawing starts as soon as both are there; give the sensor a short `update_interval` (2 s or less) |
+| `temperature_min_change` | `0.1°C` | Smallest temperature change that redraws the display. A smaller change shows with the next redraw (for example of the clock) |
+| `humidity_min_change` | `1%` | The same for humidity, 1–50 % |
 | `icons` | — | Binary sensors that drive the icons: `frost`, `heating`, `ventilator`, `bluetooth`, `globe`, `calendar`, `arrow`. Without one, frost is on below 3 °C, globe while Wi-Fi is connected, the others off |
 | `battery` | — | Battery measurement, see below |
 | `on_update` | — | Runs after the display content is built and before it is drawn; lambdas can change it |
@@ -172,6 +182,7 @@ shelly_ht_gen3:
 | `power_enable` | required | Output that powers the divider (GPIO18); on only for the read |
 | `divider` | `2.263` | Divider ratio (the devices.esphome.io page uses 3); compare *Battery voltage* with a multimeter |
 | `empty_voltage` / `full_voltage` | `4.0V` / `6.0V` | Voltages for 0 % and 100 % |
+| `low_level` | `10%` | At or below this level the clock shows `Lo` and the battery icon is empty, until the level is 5 % higher; 0 = never |
 | `update_interval` | `15s` | Time between battery reads (the first read is at boot) |
 
 ### Entities
@@ -181,6 +192,7 @@ shelly_ht_gen3:
 | `sensor` | `battery_voltage` | Battery voltage (diagnostic). Needs `battery` |
 | `sensor` | `battery_level` | Battery level in % (also shown as 0–4 bars). Needs `battery` |
 | `binary_sensor` | `external_power` | On without batteries (USB). Needs `battery` |
+| `binary_sensor` | `low_battery` | On at or below `low_level`. Needs `battery` |
 
 ### Lambdas
 
@@ -191,17 +203,20 @@ shelly_ht_gen3:
 - `show_temperature(celsius, fahrenheit)`, `show_humidity(h)`, `show_time(h, m)`, `show_battery(bars)`,
   `show_signal(bars)`, `show_icon(shelly_ht_gen3::ICON_HEATING, on)`, `show_colon(on)`,
   `show_decimal_point(on)`, `show_degree(on)`, `show_percent(on)`, `show_unit('C')`
-- `request_full_refresh()`, `is_battery_present()`, `is_wifi_skipped()`, `is_deep_sleep_mode()`
+- `request_full_refresh()`, `is_battery_present()`, `is_battery_low()`, `is_wifi_skipped()`, `is_deep_sleep_mode()`
 
-Example: blank the clock (with a 15 minute sleep it would be up to 15 minutes behind):
+Example: blank the clock (with a 15 minute sleep it would be up to 15 minutes behind), but keep the
+low battery warning, which is shown in its place:
 
 ```yaml
 shelly_ht_gen3:
   # ...
   on_update:
     - lambda: |-
-        id(ht).show_text_clock("    ");
-        id(ht).show_colon(false);
+        if (!id(ht).is_battery_low()) {
+          id(ht).show_text_clock("    ");
+          id(ht).show_colon(false);
+        }
 ```
 
 ## Battery operation
@@ -213,6 +228,11 @@ inserted (USB): then it stays awake. Each wake:
 2. on a Wi-Fi wake, publishes to Home Assistant; your config ends the wake (for example a script that
    waits for `api.connected` plus the first reading and then calls `deep_sleep.enter`)
 3. on a wake without Wi-Fi (`wifi_update_every`), `on_ready` fires once the display is drawn
+
+A sensor that is unknown (NaN, for example through a `timeout` filter) is shown as `--`. On a wake with
+Wi-Fi and in always-on mode a sensor that gives no reading at all is shown that way after 10 s, so the
+clock keeps running. A failed read of the `sht3xd` publishes nothing: add a `timeout` filter to the
+sensors to see it on the display.
 
 `deep_sleep.enter` does not need to wait for the display: the component finishes a running refresh
 and powers the panel off during shutdown (ESPHome allows up to 5 s for that before deep sleep).

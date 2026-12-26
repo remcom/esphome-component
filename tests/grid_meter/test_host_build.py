@@ -5,6 +5,7 @@ Run:    pytest tests/grid_meter/test_host_build.py --host-builds -v
 """
 
 from collections.abc import Callable
+import re
 import time
 
 from pymodbus.client import ModbusTcpClient
@@ -12,6 +13,7 @@ from pymodbus.exceptions import ModbusException
 
 PORT = 5025
 TOTAL_POWER = 0x0028
+FREQUENCY = 0x0033
 
 
 def is_served() -> bool:
@@ -33,7 +35,7 @@ def test_one_phase_without_power_readings_suspends_service(
 ) -> None:
     """L2 power stops at 4 s (data_timeout 2 s) and is back at 10 s; everything else goes on."""
     start = time.monotonic()
-    start_host_program("grid_meter", "grid-meter-stale-host")
+    program = start_host_program("grid_meter", "grid-meter-stale-host")
     samples = []
     while (elapsed := time.monotonic() - start) < 13:
         samples.append((elapsed, is_served()))
@@ -45,3 +47,33 @@ def test_one_phase_without_power_readings_suspends_service(
     assert dead
     assert not any(dead)
     assert samples[-1][1], "service did not resume"
+
+    # Valid, not valid while L2 is dead, valid again
+    states = [
+        line.rsplit(">> ", 1)[1]
+        for line in program.log
+        if re.search(r"'Data valid' >>", line)
+    ]
+    assert states[-3:] == ["ON", "OFF", "ON"]
+
+
+def test_client_connected_and_frequency(start_host_program: Callable) -> None:
+    program = start_host_program("grid_meter", "grid-meter-stale-host")
+    deadline = time.monotonic() + 4
+    client = ModbusTcpClient("127.0.0.1", port=PORT, timeout=0.3, retries=0)
+    while True:
+        try:
+            if client.connect():
+                reply = client.read_holding_registers(FREQUENCY, count=1, device_id=1)
+                if not reply.isError() and reply.registers != [500]:
+                    break
+        except (ModbusException, OSError):
+            pass  # suspended until the first power readings
+        client.close()
+        assert time.monotonic() < deadline, "not served"
+        time.sleep(0.1)
+    assert reply.registers == [499]
+    program.wait_log(r"'Client connected' >> ON")
+    start = len(program.log)
+    client.close()
+    program.wait_log(r"'Client connected' >> OFF", start=start)

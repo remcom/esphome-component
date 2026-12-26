@@ -32,11 +32,6 @@ def schema(aqara_fp2: ModuleType) -> Callable[[ConfigType], ConfigType]:
     return aqara_fp2.CONFIG_SCHEMA
 
 
-@pytest.fixture
-def binary_sensor_platform(aqara_fp2: ModuleType) -> ModuleType:
-    return importlib.import_module("components.aqara_fp2.binary_sensor")
-
-
 def test_minimal_config_accepted(schema: Callable[[ConfigType], ConfigType]) -> None:
     result = schema({})
     assert result["mounting_position"].enum_value == 0x01
@@ -44,6 +39,7 @@ def test_minimal_config_accepted(schema: Callable[[ConfigType], ConfigType]) -> 
     assert result["left_right_reverse"] is False
     assert result["radar_timeout"].total_milliseconds == 60000
     assert result["motion_timeout"].total_milliseconds == 30000
+    assert result["target_update_interval"].total_milliseconds == 0
     assert "accel" not in result
 
 
@@ -132,8 +128,17 @@ def _final_validate(
         fv.full_config.reset(token)
 
 
-def test_zone_entities_need_a_defined_zone(binary_sensor_platform: ModuleType) -> None:
+@pytest.mark.usefixtures("aqara_fp2")
+@pytest.mark.parametrize("platform", ["binary_sensor", "select"])
+def test_zone_entities_need_a_defined_zone(platform: str) -> None:
+    module = importlib.import_module(f"components.aqara_fp2.{platform}")
     full_config = {"aqara_fp2": {"zones": [{"grid": []}]}}
-    _final_validate(binary_sensor_platform, full_config, {"zone_1": {}})
+    _final_validate(module, full_config, {"zone_1": {}})
     with pytest.raises(cv.Invalid, match="zone_2"):
-        _final_validate(binary_sensor_platform, full_config, {"zone_2": {}})
+        _final_validate(module, full_config, {"zone_2": {}})
+
+
+@pytest.mark.usefixtures("aqara_fp2")
+def test_sensitivity_options_follow_the_radar_values() -> None:
+    module = importlib.import_module("components.aqara_fp2.select")
+    assert module.OPTIONS == ["low", "medium", "high"]

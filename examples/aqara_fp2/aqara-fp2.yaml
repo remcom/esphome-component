@@ -1,0 +1,136 @@
+# =============================================================================
+# Aqara FP2 mmWave presence sensor
+#
+# The FP2 has a single-core ESP32 (ESP32-SOLO1). Back up the original flash
+# before replacing the firmware: there is no way back without it.
+# Docs: docs/aqara_fp2.md
+#
+# Copy this file into your ESPHome config directory, put wifi_ssid, wifi_password and api_encryption_key
+# in secrets.yaml, and install (ESPHome 2026.12 or newer).
+# =============================================================================
+
+substitutions:
+  name: aqara-fp2
+  friendly_name: Aqara FP2
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32-solo1
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_FREERTOS_UNICORE: "y"
+      CONFIG_ESP_SYSTEM_SINGLE_CORE_MODE: "y"
+    advanced:
+      ignore_efuse_mac_crc: true
+      ignore_efuse_custom_mac: true
+
+external_components:
+  - source: github://remcom/esphome-component@2026.12.1
+    components: [aqara_fp2]
+
+logger:
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    encryption: {}
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+
+captive_portal:
+
+uart:
+  id: radar_uart
+  tx_pin: GPIO19
+  rx_pin: GPIO18
+  baud_rate: 890000
+  rx_buffer_size: 4096
+
+i2c:
+  id: internal_i2c
+  sda: GPIO33
+  scl: GPIO32
+
+aqara_fp2:
+  uart_id: radar_uart
+  reset_pin: GPIO13
+  mounting_position: wall  # wall, left_corner or right_corner
+  target_update_interval: 1s
+  accel:
+    i2c_id: internal_i2c
+  # Up to 30 zones: draw them in the 14 x 14 grid. Remove them (and the zone_1
+  # entities below) to use the whole area only.
+  zones:
+    - sensitivity: medium
+      grid: |-
+        . . X X X . . . . . . . . .
+        . . X X X . . . . . . . . .
+        . . X X X . . . . . . . . .
+        . . . . . . . . . . . . . .
+        . . . . . . . . . . . . . .
+        . . . . . . . . . . . . . .
+        . . . . . . . . . . . . . .
+        . . . . . . . . . . . . . .
+        . . . . . . . . . . . . . .
+        . . . . . . . . . . . . . .
+        . . . . . . . . . . . . . .
+        . . . . . . . . . . . . . .
+        . . . . . . . . . . . . . .
+        . . . . . . . . . . . . . .
+
+binary_sensor:
+  - platform: aqara_fp2
+    presence:
+      name: Presence
+    motion:
+      name: Motion
+    zone_1:
+      presence:
+        name: Zone 1 presence
+      motion:
+        name: Zone 1 motion
+
+event:
+  - platform: aqara_fp2
+    movement:
+      name: Movement
+
+sensor:
+  - platform: aqara_fp2
+    target_count:
+      name: Target count
+    target_1:
+      x:
+        name: Target 1 X
+      y:
+        name: Target 1 Y
+    tilt_angle:
+      name: Tilt angle
+
+select:
+  - platform: aqara_fp2
+    presence_sensitivity:
+      name: Presence sensitivity
+    zone_1:
+      sensitivity:
+        name: Zone 1 sensitivity
+
+switch:
+  - platform: aqara_fp2
+    location_report:
+      name: Report targets
+
+button:
+  - platform: aqara_fp2
+    restart_radar:
+      name: Restart radar

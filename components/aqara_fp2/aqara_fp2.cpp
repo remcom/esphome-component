@@ -32,6 +32,8 @@ static constexpr uint32_t RESET_PULSE_MS = 100;
 // The radar asks for its tilt once, about a second after it starts, and keeps the first answer; the
 // boot reset waits this long at most for the accelerometer's first reading.
 static constexpr uint32_t ACCEL_WAIT_MS = 5000;
+// The same question this long after the configuration started means that the radar restarted by itself.
+static constexpr uint32_t RESTART_DETECT_MS = 5000;
 // A frame takes about 1 ms at 890000 baud; a longer gap means bytes were lost.
 static constexpr uint32_t RX_BYTE_TIMEOUT_MS = 50;
 // Movement events of the MOTION_DETECT report, indexed by value; null for values not seen yet.
@@ -101,6 +103,16 @@ void FP2Component::setup() {
     this->location_report_switch_->publish_state(this->location_reporting_active_);
   }
 #endif
+#ifdef USE_SELECT
+  if (this->presence_sensitivity_select_ != nullptr) {
+    this->presence_sensitivity_ = this->presence_sensitivity_select_->restore(this->presence_sensitivity_);
+  }
+  for (auto &zone : this->zones_) {
+    if (zone.sensitivity_select != nullptr) {
+      zone.sensitivity = zone.sensitivity_select->restore(zone.sensitivity);
+    }
+  }
+#endif
   this->last_rx_ms_ = millis();
   this->setup_ms_ = this->last_rx_ms_;
 #ifdef USE_AQARA_FP2_ACCEL
@@ -146,6 +158,11 @@ void FP2Component::loop() {
 #ifdef USE_BINARY_SENSOR
   this->expire_motion_(now);
 #endif
+#ifdef USE_SENSOR
+  if (this->targets_pending_ && now - this->targets_published_ms_ >= this->target_interval_ms_) {
+    this->publish_targets_(now);
+  }
+#endif
   this->process_commands_(now);
 }
 
@@ -155,6 +172,7 @@ void FP2Component::start_configuration_() {
   ESP_LOGD(TAG, "Radar heartbeat, sending configuration");
   this->config_state_ = ConfigState::CONFIG_STATE_SENDING;
   this->config_step_ = 0;
+  this->configured_ms_ = App.get_loop_component_start_time();
 
   // The radar reports changes only, so start from its post-reset state. Location entities stay
   // unknown while location reporting is off.
@@ -397,6 +415,10 @@ void FP2Component::command_failed_() {
     this->status_set_warning(LOG_STR("Radar did not acknowledge a command"));
     if (this->inflight_.attr_id == AttrId::ATTR_ID_LOCATION_REPORT_ENABLE) {
       this->revert_location_reporting_();
+    } else if (this->inflight_.attr_id == AttrId::ATTR_ID_PRESENCE_DETECT_SENSITIVITY) {
+      this->revert_sensitivity_(0, this->inflight_.data[3]);
+    } else if (this->inflight_.attr_id == AttrId::ATTR_ID_ZONE_SENSITIVITY) {
+      this->revert_sensitivity_(this->inflight_.data[3], this->inflight_.data[4]);
     }
   }
 }
@@ -416,19 +438,90 @@ void FP2Component::revert_location_reporting_() {
   }
 }
 
+// --- Sensitivity ----------------------------------------------------------------------------
+
+uint8_t &FP2Component::confirmed_sensitivity_(uint8_t zone_id) {
+  return zone_id == 0 ? this->presence_sensitivity_confirmed_ : this->zones_[zone_id - 1].sensitivity_confirmed;
+}
+
+void FP2Component::set_sensitivity(uint8_t zone_id, uint8_t sensitivity) {
+#ifdef USE_SELECT
+  if (zone_id > this->zones_.size()) {
+    return;
+  }
+  this->apply_sensitivity_(zone_id, sensitivity);
+  // While waiting for a heartbeat it is sent with the configuration.
+  if (this->config_state_ == ConfigState::CONFIG_STATE_WAIT_HEARTBEAT) {
+    return;
+  }
+  const uint8_t value[2] = {zone_id, sensitivity};
+  const bool queued =
+      zone_id == 0
+          ? this->enqueue_write_(AttrId::ATTR_ID_PRESENCE_DETECT_SENSITIVITY, DataType::DATA_TYPE_UINT8, &value[1], 1)
+          : this->enqueue_write_(AttrId::ATTR_ID_ZONE_SENSITIVITY, DataType::DATA_TYPE_UINT16, value, sizeof(value));
+  if (!queued) {
+    this->revert_sensitivity_(zone_id, sensitivity);
+  }
+#endif
+}
+
+#ifdef USE_SELECT
+void FP2Component::apply_sensitivity_(uint8_t zone_id, uint8_t sensitivity) {
+  SensitivitySelect *select;
+  if (zone_id == 0) {
+    this->presence_sensitivity_ = sensitivity;
+    select = this->presence_sensitivity_select_;
+  } else {
+    FP2Zone &zone = this->zones_[zone_id - 1];
+    zone.sensitivity = sensitivity;
+    select = zone.sensitivity_select;
+  }
+  if (select != nullptr) {
+    select->save(sensitivity);
+  }
+}
+#endif
+
+// The radar did not take `rejected`: go back to the last sensitivity it acknowledged, unless another
+// one was chosen meanwhile.
+void FP2Component::revert_sensitivity_(uint8_t zone_id, uint8_t rejected) {
+#ifdef USE_SELECT
+  const uint8_t current = zone_id == 0 ? this->presence_sensitivity_ : this->zones_[zone_id - 1].sensitivity;
+  const uint8_t confirmed = this->confirmed_sensitivity_(zone_id);
+  if (current == rejected && confirmed != 0) {
+    this->apply_sensitivity_(zone_id, confirmed);
+  }
+#endif
+}
+
 // --- Radar watchdog ------------------------------------------------------------------------
 
 void FP2Component::restart_radar() {
   ESP_LOGI(TAG, "Restarting radar");
   this->reset_pending_ = false;
-  this->config_state_ = ConfigState::CONFIG_STATE_WAIT_HEARTBEAT;
-  this->inflight_active_ = false;
-  this->queue_count_ = 0;
+  this->forget_radar_state_();
   this->rx_state_ = RxState::RX_STATE_SYNC;
   this->last_rx_ms_ = App.get_loop_component_start_time();
   this->radar_lost_ = false;
-  this->publish_unknown_states_();
   this->perform_reset_();
+}
+
+void FP2Component::forget_radar_state_() {
+  this->config_state_ = ConfigState::CONFIG_STATE_WAIT_HEARTBEAT;
+  this->inflight_active_ = false;
+  this->queue_count_ = 0;
+  this->publish_unknown_states_();
+}
+
+// The radar asks for its mounting tilt only when it starts. Asked again while it is configured, it
+// restarted by itself, faster than the radar timeout, and lost its configuration.
+void FP2Component::check_radar_restart_() {
+  if (this->config_state_ != ConfigState::CONFIG_STATE_DONE ||
+      App.get_loop_component_start_time() - this->configured_ms_ < RESTART_DETECT_MS) {
+    return;
+  }
+  ESP_LOGW(TAG, "The radar restarted, reconfiguring on next heartbeat");
+  this->forget_radar_state_();
 }
 
 void FP2Component::check_radar_timeout_(uint32_t now) {
@@ -436,11 +529,8 @@ void FP2Component::check_radar_timeout_(uint32_t now) {
     return;
   }
   this->radar_lost_ = true;
-  this->config_state_ = ConfigState::CONFIG_STATE_WAIT_HEARTBEAT;
-  this->inflight_active_ = false;
-  this->queue_count_ = 0;
   this->status_set_warning(LOG_STR("No data from radar, reconfiguring on next heartbeat"));
-  this->publish_unknown_states_();
+  this->forget_radar_state_();
 }
 
 void FP2Component::publish_unknown_states_() {
@@ -469,6 +559,7 @@ void FP2Component::publish_unknown_states_() {
 
 void FP2Component::publish_location_unknown_() {
 #ifdef USE_SENSOR
+  this->targets_pending_ = false;
   for (uint8_t i = 0; i < MAX_TARGETS; i++) {
     this->target_x_sensors_[i].publish_state_unknown();
     this->target_y_sensors_[i].publish_state_unknown();
@@ -572,6 +663,10 @@ void FP2Component::handle_frame_(OpCode op, AttrId attr_id) {
         this->inflight_active_ = false;
         if (attr_id == AttrId::ATTR_ID_LOCATION_REPORT_ENABLE) {
           this->location_reporting_confirmed_ = this->inflight_.data[3] != 0;
+        } else if (attr_id == AttrId::ATTR_ID_PRESENCE_DETECT_SENSITIVITY) {
+          this->confirmed_sensitivity_(0) = this->inflight_.data[3];
+        } else if (attr_id == AttrId::ATTR_ID_ZONE_SENSITIVITY) {
+          this->confirmed_sensitivity_(this->inflight_.data[3]) = this->inflight_.data[4];
         }
         if (!this->inflight_is_config_ && this->config_state_ == ConfigState::CONFIG_STATE_DONE) {
           this->status_clear_warning();
@@ -686,22 +781,24 @@ void FP2Component::handle_location_report_() {
   const uint8_t count = std::min(payload[5], MAX_TARGETS);
 
 #ifdef USE_SENSOR
-  for (uint8_t i = 0; i < MAX_TARGETS; i++) {
-    const uint16_t offset = 6 + static_cast<uint16_t>(i) * TARGET_RECORD_LEN;
-    if (i < count && offset + TARGET_RECORD_LEN <= this->rx_len_) {
-      // Record layout: id(1) x(2) y(2) z(2) velocity(2) snr(2) classifier(1) posture(1) active(1).
-      const uint8_t *record = payload + offset;
-      this->target_x_sensors_[i].publish_state_if_not_dup(static_cast<int16_t>(encode_uint16(record[1], record[2])));
-      this->target_y_sensors_[i].publish_state_if_not_dup(static_cast<int16_t>(encode_uint16(record[3], record[4])));
-      this->target_z_sensors_[i].publish_state_if_not_dup(static_cast<int16_t>(encode_uint16(record[5], record[6])));
-      this->target_speed_sensors_[i].publish_state_if_not_dup(
-          static_cast<int16_t>(encode_uint16(record[7], record[8])));
-    } else {
-      this->target_x_sensors_[i].publish_state_unknown();
-      this->target_y_sensors_[i].publish_state_unknown();
-      this->target_z_sensors_[i].publish_state_unknown();
-      this->target_speed_sensors_[i].publish_state_unknown();
-    }
+  uint8_t records = 0;
+  for (uint16_t offset = 6; records < count && offset + TARGET_RECORD_LEN <= this->rx_len_;
+       offset += TARGET_RECORD_LEN) {
+    // Record layout: id(1) x(2) y(2) z(2) velocity(2) snr(2) classifier(1) posture(1) active(1).
+    const uint8_t *record = payload + offset;
+    this->targets_[records++] = {static_cast<int16_t>(encode_uint16(record[1], record[2])),
+                                 static_cast<int16_t>(encode_uint16(record[3], record[4])),
+                                 static_cast<int16_t>(encode_uint16(record[5], record[6])),
+                                 static_cast<int16_t>(encode_uint16(record[7], record[8]))};
+  }
+  // A target that appears or disappears is published at once; positions wait for the interval.
+  const uint32_t now = App.get_loop_component_start_time();
+  const bool changed = records != this->target_records_;
+  this->target_records_ = records;
+  if (changed || now - this->targets_published_ms_ >= this->target_interval_ms_) {
+    this->publish_targets_(now);
+  } else {
+    this->targets_pending_ = true;  // loop() publishes the last position
   }
   this->target_count_sensor_.publish_state_if_not_dup(count);
 #endif
@@ -709,6 +806,27 @@ void FP2Component::handle_location_report_() {
   PUBLISH_STATE(this->target_binary_sensor_, count > 0);
 #endif
 }
+
+#ifdef USE_SENSOR
+void FP2Component::publish_targets_(uint32_t now) {
+  this->targets_pending_ = false;
+  this->targets_published_ms_ = now;
+  for (uint8_t i = 0; i < MAX_TARGETS; i++) {
+    if (i < this->target_records_) {
+      const TargetPosition &target = this->targets_[i];
+      this->target_x_sensors_[i].publish_state_if_not_dup(target.x);
+      this->target_y_sensors_[i].publish_state_if_not_dup(target.y);
+      this->target_z_sensors_[i].publish_state_if_not_dup(target.z);
+      this->target_speed_sensors_[i].publish_state_if_not_dup(target.speed);
+    } else {
+      this->target_x_sensors_[i].publish_state_unknown();
+      this->target_y_sensors_[i].publish_state_unknown();
+      this->target_z_sensors_[i].publish_state_unknown();
+      this->target_speed_sensors_[i].publish_state_unknown();
+    }
+  }
+}
+#endif
 
 void FP2Component::handle_movement_(uint8_t value) {
   const char *event_type = value < std::size(MOVEMENT_EVENT_TYPES) ? MOVEMENT_EVENT_TYPES[value] : nullptr;
@@ -760,6 +878,7 @@ void FP2Component::handle_radar_query_(AttrId attr_id) {
       }
 #endif
       ESP_LOGD(TAG, "Radar asked for the orientation, answering %u", orientation);
+      this->check_radar_restart_();
       this->send_reply_(OpCode::OP_CODE_READ, attr_id, DataType::DATA_TYPE_UINT8, &orientation, 1);
       return;
     }
@@ -771,6 +890,7 @@ void FP2Component::handle_radar_query_(AttrId attr_id) {
       }
 #endif
       ESP_LOGD(TAG, "Radar asked for the tilt angle, answering %u", angle);
+      this->check_radar_restart_();
       const uint8_t value[2] = {0, angle};
       this->send_reply_(OpCode::OP_CODE_READ, attr_id, DataType::DATA_TYPE_UINT16, value, sizeof(value));
       return;
@@ -802,12 +922,13 @@ void FP2Component::dump_config() {
                 "  Mounting position: %s\n"
                 "  Left/right reverse: %s\n"
                 "  Presence sensitivity: %s\n"
+                "  Target update interval: %" PRIu32 " ms\n"
                 "  Radar timeout: %" PRIu32 " ms\n"
                 "  Motion timeout: %" PRIu32 " ms",
                 LOG_STR_ARG(MountingPositionStrings::get_log_str(this->mounting_position_, 0)),
                 YESNO(this->left_right_reverse_),
-                LOG_STR_ARG(SensitivityStrings::get_log_str(this->presence_sensitivity_, 0)), this->radar_timeout_ms_,
-                this->motion_timeout_ms_);
+                LOG_STR_ARG(SensitivityStrings::get_log_str(this->presence_sensitivity_, 0)), this->target_interval_ms_,
+                this->radar_timeout_ms_, this->motion_timeout_ms_);
   LOG_PIN("  Reset pin: ", this->reset_pin_);
   for (size_t i = 0; i < this->zones_.size(); i++) {
     const FP2Zone &zone = this->zones_[i];
@@ -816,6 +937,9 @@ void FP2Component::dump_config() {
 #ifdef USE_BINARY_SENSOR
     LOG_BINARY_SENSOR("    ", "Presence", zone.presence);
     LOG_BINARY_SENSOR("    ", "Motion", zone.motion);
+#endif
+#ifdef USE_SELECT
+    LOG_SELECT("    ", "Sensitivity", zone.sensitivity_select);
 #endif
   }
 #ifdef USE_BINARY_SENSOR
@@ -841,6 +965,9 @@ void FP2Component::dump_config() {
     ESP_LOGCONFIG(TAG, "  Movement event: '%s'", LOG_STR_ARG(this->movement_event_->get_log_name()));
   }
 #endif
+#ifdef USE_SELECT
+  LOG_SELECT("  ", "Presence sensitivity", this->presence_sensitivity_select_);
+#endif
 #ifdef USE_SWITCH
   LOG_SWITCH("  ", "Location report", this->location_report_switch_);
 #endif
@@ -848,6 +975,31 @@ void FP2Component::dump_config() {
   LOG_BUTTON("  ", "Restart radar", this->restart_radar_button_);
 #endif
 }
+
+#ifdef USE_SELECT
+// The select's options are low, medium and high, in the order of the radar's values 1-3.
+static constexpr uint8_t SENSITIVITY_LOW = 1;
+static constexpr uint8_t SENSITIVITY_HIGH = 3;
+
+uint8_t SensitivitySelect::restore(uint8_t configured) {
+  this->pref_ = this->make_entity_preference<uint8_t>();
+  uint8_t sensitivity;
+  if (!this->pref_.load(&sensitivity) || sensitivity < SENSITIVITY_LOW || sensitivity > SENSITIVITY_HIGH) {
+    sensitivity = configured;
+  }
+  this->publish_state(static_cast<size_t>(sensitivity - SENSITIVITY_LOW));
+  return sensitivity;
+}
+
+void SensitivitySelect::save(uint8_t sensitivity) {
+  this->pref_.save(&sensitivity);
+  this->publish_state(static_cast<size_t>(sensitivity - SENSITIVITY_LOW));
+}
+
+void SensitivitySelect::control(size_t index) {
+  this->parent_->set_sensitivity(this->zone_id_, static_cast<uint8_t>(index + SENSITIVITY_LOW));
+}
+#endif
 
 #ifdef USE_BUTTON
 void RestartRadarButton::press_action() { this->parent_->restart_radar(); }

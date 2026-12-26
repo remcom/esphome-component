@@ -13,7 +13,8 @@ Built for a **Solis single-phase inverter** bridged via an ESP32 (m5stack-atom, 
 - Power limit write-back to inverter over RS485 via `modbus_controller` or a `number` entity, forwarded only when the limit changes
 - `on_power_limit` automation trigger for custom write-back logic
 - Power scale factor chosen from `rated_power`, so inverters above ~21 kW fit the 16-bit power registers
-- Optional DC-side sensors (power, voltage, current)
+- Optional DC-side sensors (power, voltage, current), apparent and reactive power, power factor and a fault state
+- Entities for the active power limit and the connected clients
 - Event-driven register updates — registers are patched when a sensor publishes, not polled
 - Stale-data detection: sensors that stop updating are reported as "not implemented" and the inverter state falls back to *Off*
 - Configurable port, unit address, and connection limit (up to 8 simultaneous clients)
@@ -27,13 +28,15 @@ external_components:
   - source:
       type: git
       url: https://github.com/remcom/esphome-component
-      ref: main
+      ref: 2026.12.1
     refresh: 1d
     components:
       - sunspec
 ```
 
 ## Configuration
+
+A complete device configuration: [`examples/sunspec/solis-sunspec.yaml`](../examples/sunspec/solis-sunspec.yaml).
 
 ```yaml
 sunspec:
@@ -63,6 +66,10 @@ sunspec:
   dc_power: dc_power                 # optional
   dc_voltage: dc_voltage             # optional
   dc_current: dc_current             # optional
+  # apparent_power: apparent_power   # optional (VA)
+  # reactive_power: reactive_power   # optional (var)
+  # power_factor: power_factor       # optional (-1 to 1)
+  # fault: inverter_fault            # optional binary sensor, on = inverter fault
 
   # Three-phase only (phases: 3)
   # ac_current_phase_a: current_l1
@@ -78,12 +85,29 @@ sunspec:
   # Option B: direct Modbus register write (legacy)
   # modbus_controller_id: modbus_master
   # power_limit_register: 3051       # Solis RS485 register for power limit
+  # power_limit_multiply: 100        # register units per percent; the Solis register is in 0.01 %
 
   # Option C: custom automation (works on its own, without modbus_controller or number)
   # on_power_limit:
   #   - logger.log:
   #       format: "Power limit %.1f%% (enabled: %d)"
   #       args: [level, enabled]
+
+  # Fail-safes, see Power Limiting
+  # default_revert_timeout: 10min
+  # restore_full_power_after: 5min
+
+sensor:
+  - platform: sunspec
+    power_limit:
+      name: Power limit
+    connected_clients:
+      name: SunSpec clients
+
+binary_sensor:
+  - platform: sunspec
+    limiting:
+      name: Power limited
 ```
 
 The `power_limit_number_id` approach routes the limit through an existing `modbus_controller` number entity. Define it alongside your other number entities:
@@ -100,7 +124,6 @@ number:
     unit_of_measurement: '%'
     entity_category: config
     icon: mdi:percent
-    skip_updates: 10
     mode: box
     min_value: 0
     max_value: 110
@@ -133,17 +156,34 @@ number:
 | `dc_power` | no | ESPHome sensor ID for DC power (W) |
 | `dc_voltage` | no | ESPHome sensor ID for DC voltage (V) |
 | `dc_current` | no | ESPHome sensor ID for DC current (A) |
+| `apparent_power` | no | ESPHome sensor ID for apparent power (VA) |
+| `reactive_power` | no | ESPHome sensor ID for reactive power (var) |
+| `power_factor` | no | ESPHome sensor ID for the power factor (-1 to 1; served as a percentage) |
+| `fault` | no | ESPHome binary sensor ID that is on while the inverter reports a fault: the inverter state (`St`) is then *Fault* (7). Without fresh `ac_power` it stays *Off* |
 | `power_limit_number_id` | no | ESPHome `number` entity ID to route power limit through (recommended). Cannot be combined with `modbus_controller_id`. The number must accept `0` and `110` (`min_value` ≤ 0, `max_value` ≥ 110): a value outside its range is dropped, so a number with `max_value: 100` would never leave curtailment. Config validation checks the `min_value`/`max_value` keys in YAML; a number platform that sets its bounds in code is checked at boot instead, and sunspec then fails to set up with an error in the log |
 | `modbus_controller_id` | no | ID of your `modbus_controller` component (required together with `power_limit_register`) |
 | `power_limit_register` | no | RS485 register address (0–65535) for direct power limit write (legacy; required together with `modbus_controller_id`) |
+| `power_limit_multiply` | no | Register units per percent for `power_limit_register`, 1–655 (default `1`). **Solis register 3051 counts in 0.01 %: set `100`**, or a limit of 50 % is written as 0.5 % and "full power" as 1 % |
+| `default_revert_timeout` | no | Revert timeout for energy managers that never write `WMaxLimPct_RvrtTms` (default `0s`: no revert; at most 1 day) |
+| `restore_full_power_after` | no | Write full power this long after boot when no limit command arrived (default: off). Needs a write-back option or `on_power_limit` |
 | `on_power_limit` | no | Automation triggered on limit commands; provides `level` (float, %) and `enabled` (bool) |
+
+### Entities
+
+| Platform | Key | Description |
+|----------|-----|-------------|
+| `sensor` | `power_limit` | Limit in force in %; 100 while the inverter is not limited |
+| `sensor` | `connected_clients` | Number of connected Modbus TCP clients (diagnostic) |
+| `binary_sensor` | `limiting` | On while a limit is enabled |
+
+With several `sunspec:` instances, set `sunspec_id` on the platform entry. The entities show what the energy manager asked for, not what the inverter confirmed.
 
 ## SunSpec Register Map
 
 | Range | Model | Content |
 |-------|-------|---------|
 | 40000–40069 | 1 | Common block (manufacturer, model, serial, version, unit address) |
-| 40070–40121 | 101/103 | Inverter (power, voltage, current, frequency, temperature, energy, DC values, state) |
+| 40070–40121 | 101/103 | Inverter (power, voltage, current, frequency, VA, var, power factor, temperature, energy, DC values, state) |
 | 40122–40149 | 120 | Nameplate (DER type, rated power) |
 | 40150–40175 | 123 | Controls (WMaxLimPct @ 40155, WMaxLim_Ena @ 40159) |
 | 40176–40177 | — | End model (ID 0xFFFF, length 0) |
@@ -152,7 +192,7 @@ number:
 
 Write `WMaxLimPct` (register 40155, scale factor -2, so `10000` = 100.00 %) and `WMaxLim_Ena` (register 40159, `1` = enabled). Writes are accepted in the Model 123 control window (40152–40172); scale factors are read-only. Out-of-range values are rejected with Modbus exception 0x03 and not stored: `WMaxLimPct` above `10000`, or a `WMaxLim_Ena` other than 0/1. So are commands the component cannot carry out: `Conn = 0` (disconnect), `OutPFSet_Ena = 1` (power factor) and `VArPct_Ena = 1` (reactive power). To stop the inverter, limit it to 0 %. An FC16 write with any invalid value changes nothing.
 
-**Revert timeout:** when `WMaxLimPct_RvrtTms` (register 40157, seconds) is set to a value other than `0` or `0xFFFF` while the limit is enabled, the limit is disabled again (`WMaxLim_Ena = 0`, full power) if no new limit command arrives within that time. Every write to `WMaxLimPct`, `WMaxLim_Ena` or `WMaxLimPct_RvrtTms` restarts the timer. This keeps the inverter from staying limited when the energy manager disappears.
+**Revert timeout:** when `WMaxLimPct_RvrtTms` (register 40157, seconds) is set to a value other than `0` or `0xFFFF` while the limit is enabled, the limit is disabled again (`WMaxLim_Ena = 0`, full power) if no new limit command arrives within that time. Every write to `WMaxLimPct`, `WMaxLim_Ena` or `WMaxLimPct_RvrtTms` restarts the timer. This keeps the inverter from staying limited when the energy manager disappears. Many managers never write this register; `default_revert_timeout` then applies. A manager that writes `0` explicitly gets no revert. Choose a timeout longer than the interval at which the manager repeats its commands, or the limit drops out in between.
 
 **Change detection:** energy managers re-send the same limit every few seconds. The write-back (number entity or register write) only runs when the limit actually changes; an unchanged limit is forwarded again at most once every 5 minutes, in case the inverter missed a write. With `modbus_controller` write-back, a write that fails or gets no response is retried after 5 s, then at doubling intervals up to 5 minutes, until the inverter acknowledges it; this also covers the write that ends a limit after the revert timeout. A retry does not fire `on_power_limit` again. This keeps traffic down on the RS485 bus and avoids wearing out inverters that store the limit in EEPROM.
 
@@ -162,13 +202,13 @@ Write `WMaxLimPct` (register 40155, scale factor -2, so `10000` = 100.00 %) and 
 - The number entity's own `multiply` and write logic handles the actual Modbus write
 
 **Via direct register write (`power_limit_register`, legacy):**
-- When `WMaxLim_Ena = 1`: queues a write of the limit percentage (rounded to whole %) to `power_limit_register`
-- When `WMaxLim_Ena = 0`: queues a write of `100` (full power restore)
+- When `WMaxLim_Ena = 1`: queues a write of the limit percentage × `power_limit_multiply` (rounded) to `power_limit_register`
+- When `WMaxLim_Ena = 0`: queues a write of 100 % × `power_limit_multiply` (full power restore)
 - Writes are asynchronous — executed on the Modbus controller's next poll cycle
 
 **Via `on_power_limit` automation:** fires on every limit command (including unchanged repeats and revert-timeout expiry) with `level` (0–100, float) and `enabled` (bool), in addition to any write-back configured above.
 
-On ESP32 reboot, `WMaxLim_Ena` defaults to `0` and `WMaxLimPct` defaults to `10000` (100.00 %). The inverter's own power limit state is not read back on startup — re-apply any desired limit after reboot.
+On ESP32 reboot, `WMaxLim_Ena` defaults to `0` and `WMaxLimPct` defaults to `10000` (100.00 %). The inverter's own power limit state is not read back on startup — re-apply any desired limit after reboot. An inverter that was limited when the ESP restarted therefore stays limited until the next command. With `restore_full_power_after` the component writes full power when no limit command came within that time after boot; any command cancels it. It is off by default because it writes to the inverter without being asked.
 
 ## Scope / Limitations
 

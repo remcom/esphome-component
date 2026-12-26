@@ -37,11 +37,15 @@ CONF_DIVIDER = "divider"
 CONF_EMPTY_VOLTAGE = "empty_voltage"
 CONF_FULL_VOLTAGE = "full_voltage"
 CONF_GHOST_CLEAR_INTERVAL = "ghost_clear_interval"
+CONF_HUMIDITY_MIN_CHANGE = "humidity_min_change"
 CONF_ICONS = "icons"
+CONF_LOW_LEVEL = "low_level"
 CONF_ON_READY = "on_ready"
 CONF_POWER_ENABLE = "power_enable"
 CONF_PRESENCE_SENSOR = "presence_sensor"
+CONF_READING_TIMEOUT = "reading_timeout"
 CONF_SHELLY_HT_GEN3_ID = "shelly_ht_gen3_id"
+CONF_TEMPERATURE_MIN_CHANGE = "temperature_min_change"
 CONF_TEMPERATURE_SENSOR = "temperature_sensor"
 CONF_TEMPERATURE_UNIT = "temperature_unit"
 CONF_TIME_FORMAT = "time_format"
@@ -112,6 +116,8 @@ BATTERY_SCHEMA = cv.All(
             cv.Optional(CONF_DIVIDER, default=2.263): cv.positive_float,
             cv.Optional(CONF_EMPTY_VOLTAGE, default=4.0): cv.voltage,
             cv.Optional(CONF_FULL_VOLTAGE, default=6.0): cv.voltage,
+            # "Lo" instead of the clock at or below this level (0 = never)
+            cv.Optional(CONF_LOW_LEVEL, default="10%"): cv.percentage,
             cv.Optional(
                 CONF_UPDATE_INTERVAL, default="15s"
             ): cv.positive_time_period_milliseconds,
@@ -143,6 +149,17 @@ CONFIG_SCHEMA = cv.All(
             ),
             # Deep sleep: connect Wi-Fi only every Nth wake (0 = every wake)
             cv.Optional(CONF_WIFI_UPDATE_EVERY, default=5): cv.uint32_t,
+            # How long such a wake waits for the sensors before it draws the last reading
+            cv.Optional(
+                CONF_READING_TIMEOUT, default="2s"
+            ): cv.positive_time_period_milliseconds,
+            # Smaller changes do not redraw the display (they show with the next redraw)
+            cv.Optional(CONF_TEMPERATURE_MIN_CHANGE, default="0.1°C"): cv.All(
+                cv.temperature_delta, cv.Range(min=0.1, max=10)
+            ),
+            cv.Optional(CONF_HUMIDITY_MIN_CHANGE, default="1%"): cv.All(
+                cv.percentage_int, cv.Range(min=1, max=50)
+            ),
             # Full (ghost-clearing) refresh every N redraws (0 = never) ...
             cv.Optional(CONF_FULL_UPDATE_EVERY, default=10): cv.uint32_t,
             # ... and after this time awake (0 = never; does not count across deep sleep)
@@ -199,6 +216,13 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_time_format(config[CONF_TIME_FORMAT]))
     cg.add(var.set_am_pm_indicator(config[CONF_AM_PM_INDICATOR]))
     cg.add(var.set_wifi_update_every(config[CONF_WIFI_UPDATE_EVERY]))
+    cg.add(var.set_reading_timeout(config[CONF_READING_TIMEOUT].total_milliseconds))
+    cg.add(
+        var.set_min_change(
+            round(config[CONF_TEMPERATURE_MIN_CHANGE] * 10),
+            config[CONF_HUMIDITY_MIN_CHANGE],
+        )
+    )
 
     if (wifi_signal := config.get(CONF_WIFI_SIGNAL_SENSOR)) is not None:
         cg.add(var.set_wifi_signal_sensor(await cg.get_variable(wifi_signal)))
@@ -223,6 +247,7 @@ async def to_code(config: ConfigType) -> None:
                 battery[CONF_EMPTY_VOLTAGE], battery[CONF_FULL_VOLTAGE]
             )
         )
+        cg.add(var.set_battery_low_level(battery[CONF_LOW_LEVEL] * 100))
         cg.add(var.set_battery_update_interval(battery[CONF_UPDATE_INTERVAL]))
 
     # OTA progress screens (only compiled in when the config has OTA)

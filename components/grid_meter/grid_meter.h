@@ -7,6 +7,11 @@
 #include "esphome/components/socket/socket.h"
 #include "esphome/core/component.h"
 #include "esphome/core/defines.h"
+#include "esphome/core/helpers.h"
+
+#ifdef USE_BINARY_SENSOR
+#include "esphome/components/binary_sensor/binary_sensor.h"
+#endif
 
 namespace esphome::grid_meter {
 
@@ -29,6 +34,11 @@ struct Client {
 };
 
 class GridMeterComponent : public Component {
+#ifdef USE_BINARY_SENSOR
+  SUB_BINARY_SENSOR(client_connected)
+  SUB_BINARY_SENSOR(data_valid)
+#endif
+
  public:
   GridMeterComponent(sensor::Sensor *power_import, sensor::Sensor *power_export, sensor::Sensor *voltage,
                      sensor::Sensor *current, sensor::Sensor *energy_import_t1, sensor::Sensor *energy_import_t2,
@@ -51,6 +61,8 @@ class GridMeterComponent : public Component {
     this->power_import_[phase] = power_import;
     this->power_export_[phase] = power_export;
   }
+  /// Grid frequency in Hz; without it the meter reports 50.0 Hz
+  void set_frequency(sensor::Sensor *frequency) { this->frequency_ = frequency; }
   void set_serial_number(const char *serial);
   void set_data_timeout(uint32_t timeout_ms) { this->data_timeout_ms_ = timeout_ms; }
 #ifdef USE_SOCKET_IPV4_ALLOW
@@ -72,6 +84,7 @@ class GridMeterComponent : public Component {
   sensor::Sensor *energy_import_t2_;
   sensor::Sensor *energy_export_t1_;
   sensor::Sensor *energy_export_t2_;
+  sensor::Sensor *frequency_{nullptr};
 
   // Last known good values — hold-on-NaN for all measured quantities
   // Stored as [low_word, high_word] (little-endian word order, matching Reg_s32l)
@@ -99,6 +112,12 @@ class GridMeterComponent : public Component {
   // Registers are rebuilt only when a sensor pushes a new state
   bool registers_dirty_{true};
 
+#ifdef USE_BINARY_SENSOR
+  // Last published client_connected / data_valid
+  Deduplicator<bool> client_connected_dedup_;
+  Deduplicator<bool> data_valid_dedup_;
+#endif
+
   // TCP server
   uint16_t port_;
   std::unique_ptr<socket::ListenSocket> server_;
@@ -110,6 +129,10 @@ class GridMeterComponent : public Component {
   // Helpers
   bool is_data_stale_(uint32_t now) const;
   void on_power_state_(uint8_t phase);
+#ifdef USE_BINARY_SENSOR
+  bool has_power_readings_() const;
+  void publish_status_(bool data_valid);
+#endif
   void refresh_sensors_();
   int32_t refresh_phase_(uint8_t phase);  // returns net power raw (÷10 W), 0 if unavailable
   void accept_clients_(bool reject, uint32_t now);

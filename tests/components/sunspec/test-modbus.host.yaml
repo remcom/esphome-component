@@ -9,6 +9,21 @@ packages:
   sunspec: !include common.yaml
   modbus: !include modbus.yaml
 
+# Entity states are logged at VERBOSE; the test reads them from the log.
+logger:
+  level: VERBOSE
+
+api:
+  port: 6067
+
+button:
+  - platform: template
+    name: Fault
+    on_press:
+      - binary_sensor.template.publish:
+          id: inverter_fault
+          state: true
+
 uart:
   port: /tmp/sunspec-inverter-bus
   baud_rate: 9600

@@ -10,7 +10,8 @@ Run:    pytest tests/aqara_fp2/test_aqara_fp2.py \
             --aqara-fp2-build-dir=tests/components/aqara_fp2/.esphome/build -v
 """
 
-from collections.abc import Iterator
+import asyncio
+from collections.abc import Callable, Iterator
 import contextlib
 from dataclasses import dataclass
 import os
@@ -22,11 +23,14 @@ import threading
 import time
 import tty
 
+from aioesphomeapi import APIClient
 import pytest
 
 PTY_LINK = Path("/tmp/aqara-fp2-radar")
 # radar_timeout in tests/components/aqara_fp2/test.host.yaml
 RADAR_TIMEOUT_S = 3
+API_PORT = 6068
+RESTART_DETECT_S = 5  # RESTART_DETECT_MS in aqara_fp2.cpp
 
 OP_RESPONSE = 0x01
 OP_WRITE = 0x02
@@ -42,11 +46,13 @@ ATTR_RADAR_SW_VERSION = 0x0102
 ATTR_MOTION_DETECT = 0x0103
 ATTR_PRESENCE_DETECT = 0x0104
 ATTR_MONITOR_MODE = 0x0105
+ATTR_PRESENCE_SENSITIVITY = 0x0111
 ATTR_LOCATION_REPORT_ENABLE = 0x0112
 ATTR_ZONE_MAP = 0x0114
 ATTR_DETECT_ZONE_MOTION = 0x0115
 ATTR_LOCATION_TRACKING_DATA = 0x0117
 ATTR_ANGLE_SENSOR_DATA = 0x0120
+ATTR_ZONE_SENSITIVITY = 0x0151
 ATTR_TEMPERATURE = 0x0128
 ATTR_THERMO_DATA = 0x0141
 ATTR_ZONE_PRESENCE = 0x0142
@@ -390,6 +396,97 @@ def test_location_entities_unknown_while_reporting_off(
     assert "'Has target' >>" not in log
     assert "'Target count' >>" not in log
     assert "'Target 1 X' >>" not in log
+
+
+def target_blob(x: int) -> bytes:
+    record = bytes([0]) + x.to_bytes(2, "big", signed=True)
+    record += bytes(TARGET_RECORD_LEN - len(record))
+    blob = bytes([1]) + record
+    return len(blob).to_bytes(2, "big") + blob
+
+
+def test_target_positions_throttled(radar: FakeRadar) -> None:
+    """target_update_interval is 1 s: a new target at once, then one position per second."""
+    radar.configure()
+    for x in range(100, 110):
+        radar.report(ATTR_LOCATION_TRACKING_DATA, TYPE_BINARY, target_blob(x))
+        time.sleep(0.02)
+    radar.wait_log(r"'Target 1 X' >> 100 mm", timeout=0.5)
+    # The last position is published although no other report follows.
+    radar.wait_log(r"'Target 1 X' >> 109 mm", timeout=1.5)
+    positions = [line for line in radar.log if "'Target 1 X' >> 1" in line]
+    assert len(positions) == 2
+
+
+def select_option(name: str, option: str) -> None:
+    async def run() -> None:
+        client = APIClient("127.0.0.1", API_PORT, None)
+        await client.connect(login=True)
+        try:
+            entities, _ = await client.list_entities_services()
+            key = next(entity.key for entity in entities if entity.name == name)
+            client.select_command(key, option)
+            await asyncio.sleep(0.2)
+        finally:
+            await client.disconnect()
+
+    asyncio.run(run())
+
+
+@pytest.fixture
+def default_sensitivity(radar: FakeRadar, press_button: Callable) -> Iterator[None]:
+    """The selects store their choice, also between test runs."""
+    press_button(API_PORT, "Default sensitivity")
+    yield
+    press_button(API_PORT, "Default sensitivity")
+
+
+@pytest.mark.usefixtures("default_sensitivity")
+def test_sensitivity_changed_at_runtime(radar: FakeRadar) -> None:
+    radar.configure()
+
+    select_option("Presence sensitivity", "high")
+    write = radar.expect_frame()
+    assert (write.op, write.attr) == (OP_WRITE, ATTR_PRESENCE_SENSITIVITY)
+    assert write.payload[2:] == bytes([TYPE_UINT8, 3])
+    radar.ack(write)
+
+    select_option("Sofa sensitivity", "low")
+    write = radar.expect_frame()
+    assert (write.op, write.attr) == (OP_WRITE, ATTR_ZONE_SENSITIVITY)
+    assert write.payload[2:] == bytes([TYPE_UINT16, 1, 1])
+
+    # Not acknowledged: back to what the radar uses.
+    start = len(radar.log)
+    radar.wait_log(r"'Sofa sensitivity' >> high", timeout=3, start=start)
+
+
+@pytest.mark.usefixtures("default_sensitivity")
+def test_sensitivity_changed_before_configuration(radar: FakeRadar) -> None:
+    select_option("Presence sensitivity", "low")
+    radar.expect_silence(0.3)
+    frames = radar.configure()
+    write = next(f for f in frames if f.attr == ATTR_PRESENCE_SENSITIVITY)
+    assert write.payload[3] == 1
+
+
+def test_radar_restart_detected(radar: FakeRadar) -> None:
+    """The radar asks for its tilt only when it starts: asked again, it lost its configuration."""
+    radar.configure()
+    radar.send(OP_RESPONSE, ATTR_DEVICE_DIRECTION.to_bytes(2, "big"))
+    assert radar.expect_frame().op == OP_READ
+    # Right after the configuration started it is the question of the same start.
+    assert not any("The radar restarted" in line for line in radar.log)
+    for _ in range(RESTART_DETECT_S + 1):
+        time.sleep(1)
+        radar.heartbeat()
+    radar.expect_silence(0.2)
+
+    radar.send(OP_RESPONSE, ATTR_DEVICE_DIRECTION.to_bytes(2, "big"))
+    assert radar.expect_frame().op == OP_READ
+    radar.wait_log(r"The radar restarted")
+    radar.wait_log(r"'Presence' >> UNKNOWN")
+    assert len(radar.configure()) == len(EXPECTED_CONFIG)
 
 
 def test_corrupt_frame_ignored(radar: FakeRadar) -> None:

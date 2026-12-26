@@ -1,19 +1,32 @@
 import esphome.codegen as cg
 from esphome.components import binary_sensor
 import esphome.config_validation as cv
-from esphome.const import CONF_ID, DEVICE_CLASS_HEAT, DEVICE_CLASS_RUNNING
+from esphome.const import (
+    CONF_ID,
+    DEVICE_CLASS_HEAT,
+    DEVICE_CLASS_RUNNING,
+    ENTITY_CATEGORY_DIAGNOSTIC,
+)
 from esphome.types import ConfigType
 
-from . import CONF_THERMIA_ITEC_ECO_ID, ThermiaItecEco, thermia_itec_eco_ns
+from . import (
+    CONF_THERMIA_ITEC_ECO_ID,
+    ThermiaItecEco,
+    require_room_sensor,
+    thermia_itec_eco_ns,
+)
 
 DEPENDENCIES = ["thermia_itec_eco"]
 
 BinarySensorType = thermia_itec_eco_ns.enum("BinarySensorType")
 
+CONF_ROOM_SENSOR_ACTIVE = "room_sensor_active"
+
 ICON_FAN = "mdi:fan"
 ICON_HEAT_PUMP = "mdi:heat-pump"
 ICON_PUMP = "mdi:pump"
 ICON_SNOWFLAKE_MELT = "mdi:snowflake-melt"
+ICON_THERMOSTAT = "mdi:thermostat"
 ICON_VALVE = "mdi:valve"
 ICON_WATER_BOILER = "mdi:water-boiler"
 ICON_LIGHTNING_BOLT = "mdi:lightning-bolt"
@@ -52,6 +65,14 @@ BINARY_SENSORS: dict[str, tuple[str, cv.Schema]] = {
         "BINARY_SENSOR_TYPE_HIGH_POWER",
         binary_sensor.binary_sensor_schema(icon=ICON_LIGHTNING_BOLT),
     ),
+    CONF_ROOM_SENSOR_ACTIVE: (
+        "BINARY_SENSOR_TYPE_ROOM_SENSOR_ACTIVE",
+        binary_sensor.binary_sensor_schema(
+            device_class=DEVICE_CLASS_RUNNING,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            icon=ICON_THERMOSTAT,
+        ),
+    ),
 }
 
 CONFIG_SCHEMA = cv.Schema(
@@ -61,6 +82,8 @@ CONFIG_SCHEMA = cv.Schema(
         **{cv.Optional(key): schema for key, (_, schema) in BINARY_SENSORS.items()},
     }
 )
+
+FINAL_VALIDATE_SCHEMA = require_room_sensor(CONF_ROOM_SENSOR_ACTIVE)
 
 
 async def to_code(config: ConfigType) -> None:

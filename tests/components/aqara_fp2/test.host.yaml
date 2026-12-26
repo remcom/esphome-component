@@ -12,6 +12,21 @@ packages:
 logger:
   level: VERBOSE
 
+api:
+  port: 6068
+
+# Host preferences persist between runs
+button:
+  - platform: template
+    name: Default sensitivity
+    on_press:
+      - select.set:
+          id: presence_sensitivity
+          option: medium
+      - select.set:
+          id: sofa_sensitivity
+          option: high
+
 uart:
   id: uart_bus
   port: /tmp/aqara-fp2-radar

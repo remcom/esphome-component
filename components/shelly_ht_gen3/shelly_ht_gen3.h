@@ -94,6 +94,12 @@ static constexpr uint8_t SEGMENT_ICONS[ICON_COUNT] = {27, 47, 48, 45, 46, 49, 5}
 static constexpr float FROST_TEMPERATURE = 3.0f;
 /// Battery divider settle time before sampling
 static constexpr uint32_t BATTERY_SETTLE_MS = 10;
+/// Time for the first reading of a wake with Wi-Fi; after it the display shows dashes instead of nothing
+static constexpr uint32_t FIRST_READING_TIMEOUT_MS = 10000;
+/// A low battery is no longer low once it is this far above the threshold (%)
+static constexpr float BATTERY_LOW_HYSTERESIS = 5.0f;
+/// Temperature or humidity without a reading, shown as dashes
+static constexpr int READING_UNKNOWN = INT16_MIN;
 /// System clock before 2024-01-01: never synced
 static constexpr time_t CLOCK_VALID_AFTER = 1704067200;
 
@@ -136,6 +142,12 @@ class ShellyHTGen3 : public PollingComponent,
   void set_time_format(TimeFormat format) { this->time_format_ = format; }
   void set_am_pm_indicator(AmPmIndicator indicator) { this->am_pm_indicator_ = indicator; }
   void set_wifi_update_every(uint32_t count) { this->wifi_update_every_ = count; }
+  void set_reading_timeout(uint32_t ms) { this->reading_timeout_ = ms; }
+  /// Smallest changes that redraw the display (0.1 °C and %)
+  void set_min_change(int temperature, int humidity) {
+    this->temperature_min_change_ = temperature;
+    this->humidity_min_change_ = humidity;
+  }
   void set_wifi_signal_sensor(sensor::Sensor *sensor) { this->wifi_signal_sensor_ = sensor; }
 #ifdef USE_TIME
   void set_time(time::RealTimeClock *time) { this->time_ = time; }
@@ -145,6 +157,7 @@ class ShellyHTGen3 : public PollingComponent,
   void set_external_power_binary_sensor(binary_sensor::BinarySensor *sensor) {
     this->external_power_binary_sensor_ = sensor;
   }
+  void set_low_battery_binary_sensor(binary_sensor::BinarySensor *sensor) { this->low_battery_binary_sensor_ = sensor; }
 #endif
 #ifdef USE_SHELLY_HT_GEN3_BATTERY
   void set_battery(voltage_sampler::VoltageSampler *adc, binary_sensor::BinarySensor *presence,
@@ -158,6 +171,8 @@ class ShellyHTGen3 : public PollingComponent,
     this->battery_empty_voltage_ = empty;
     this->battery_full_voltage_ = full;
   }
+  /// Battery level in % at which the display warns, 0 = never
+  void set_battery_low_level(float level) { this->battery_low_level_ = level; }
   void set_battery_update_interval(uint32_t ms) { this->battery_update_interval_ = ms; }
 #endif
   void set_battery_voltage_sensor(sensor::Sensor *sensor) { this->battery_voltage_sensor_ = sensor; }
@@ -193,11 +208,19 @@ class ShellyHTGen3 : public PollingComponent,
   void request_full_refresh();
   /// Battery presence pin; false without `battery:` (always-on)
   bool is_battery_present() const;
+  /// Battery at or below `low_level`: the clock shows "Lo"
+  bool is_battery_low() const { return this->battery_low_; }
   bool is_wifi_skipped() const { return this->wifi_skipped_; }
   bool is_deep_sleep_mode() const { return this->deep_sleep_mode_; }
 
  protected:
   void check_and_update_();
+  /// Readings to show, in 0.1 °C and %; false to wait for the first one
+  bool get_readings_(int &temperature, int &humidity) const;
+  static bool reading_changed(int value, int shown, int min_change);
+  void show_unknown_temperature_();
+  void show_unknown_humidity_();
+  void set_battery_low_(bool low);
   /// Draws the framebuffer when the panel is free; otherwise draws it once the panel is done
   void commit_();
   /// Draws the framebuffer and waits for the panel (OTA screens: the loop is not running)
@@ -221,6 +244,7 @@ class ShellyHTGen3 : public PollingComponent,
 #ifdef USE_BINARY_SENSOR
   binary_sensor::BinarySensor *icon_sensors_[ICON_COUNT]{};
   binary_sensor::BinarySensor *external_power_binary_sensor_{nullptr};
+  binary_sensor::BinarySensor *low_battery_binary_sensor_{nullptr};
 #endif
 #ifdef USE_SHELLY_HT_GEN3_BATTERY
   voltage_sampler::VoltageSampler *battery_adc_{nullptr};
@@ -229,6 +253,7 @@ class ShellyHTGen3 : public PollingComponent,
   float battery_divider_{2.263f};
   float battery_empty_voltage_{4.0f};
   float battery_full_voltage_{6.0f};
+  float battery_low_level_{0.0f};
   uint32_t battery_update_interval_{15000};
   uint32_t battery_last_read_ms_{0};
   bool battery_read_once_{false};
@@ -239,6 +264,7 @@ class ShellyHTGen3 : public PollingComponent,
   sensor::Sensor *battery_level_sensor_{nullptr};
   /// Last battery level in %, NaN until read
   float battery_level_{NAN};
+  bool battery_low_{false};
 
   LazyCallbackManager<void()> update_callback_;
   LazyCallbackManager<void()> ready_callback_;
@@ -248,6 +274,11 @@ class ShellyHTGen3 : public PollingComponent,
   TimeFormat time_format_{TIME_FORMAT_24H};
   AmPmIndicator am_pm_indicator_{AM_PM_INDICATOR_ARROW};
   uint32_t wifi_update_every_{5};
+  uint32_t reading_timeout_{2000};
+  int temperature_min_change_{1};
+  int humidity_min_change_{1};
+  /// The first reading did not come in time
+  bool reading_timed_out_{false};
   bool deep_sleep_mode_{false};
   bool wifi_skipped_{false};
   bool ota_active_{false};
@@ -263,6 +294,7 @@ class ShellyHTGen3 : public PollingComponent,
   int shown_minute_{-1};
   int shown_signal_bars_{-1};
   int shown_battery_bars_{-1};
+  bool shown_battery_low_{false};
   uint8_t shown_icons_{0};
 };
 

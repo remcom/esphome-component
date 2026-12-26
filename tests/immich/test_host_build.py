@@ -10,6 +10,7 @@ import json
 import struct
 import threading
 import time
+from typing import Any
 
 import pytest
 
@@ -17,13 +18,26 @@ SERVER_PORT = 5024
 API_PORT = 6065
 UPDATE_INTERVAL_S = 3
 ASSET_ID = "0f9d8c7b-1a2b-4c3d-8e4f-5a6b7c8d9e0f"
+# album_id in test-fake-server.host.yaml
+ALBUM_IDS = {
+    "9c5e2bd7-3b0f-4bb1-90b4-4a2e0e6a7b3d",
+    "1d2c3b4a-5f6e-4a7b-8c9d-0e1f2a3b4c5d",
+}
+HOLIDAY_ALBUM_ID = "7e6d5c4b-3a29-4180-9f0e-d1c2b3a49586"
+ASSET = {
+    "id": ASSET_ID,
+    "localDateTime": "2023-07-14T18:32:10.000Z",
+    "exifInfo": {"city": "Lisbon", "country": "Portugal"},
+}
 
 
-def bmp() -> bytes:
-    """A 2x2 24-bit image; rows are padded to 4 bytes."""
-    pixels = bytes(2 * 8)
+def bmp(size: int = 2) -> bytes:
+    """A square 24-bit image; rows are padded to 4 bytes."""
+    pixels = bytes(size * ((size * 3 + 3) // 4 * 4))
     header = struct.pack("<2sIHHI", b"BM", 54 + len(pixels), 0, 0, 54)
-    info = struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 24, 0, len(pixels), 0, 0, 0, 0)
+    info = struct.pack(
+        "<IiiHHIIiiII", 40, size, size, 1, 24, 0, len(pixels), 0, 0, 0, 0
+    )
     return header + info + pixels
 
 
@@ -34,6 +48,10 @@ class FakeImmich(ThreadingHTTPServer):
     def __init__(self) -> None:
         self.searches: list[float] = []
         self.photos: list[float] = []
+        self.bodies: list[dict] = []
+        self.empty_albums: set[str] = set()
+        self.photo = bmp()
+        self.program: Any = None
         super().__init__(("127.0.0.1", SERVER_PORT), Handler)
 
 
@@ -48,15 +66,17 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self) -> None:
-        self.rfile.read(int(self.headers["Content-Length"]))
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert self.path == "/api/search/random"
         self.server.searches.append(time.monotonic())
-        self._answer("application/json", json.dumps([{"id": ASSET_ID}]).encode())
+        self.server.bodies.append(body)
+        empty = self.server.empty_albums.issuperset(body["albumIds"])
+        self._answer("application/json", json.dumps([] if empty else [ASSET]).encode())
 
     def do_GET(self) -> None:
         if ASSET_ID in self.path:
             self.server.photos.append(time.monotonic())
-        self._answer("image/bmp", bmp())
+        self._answer("image/bmp", self.server.photo)
 
     def log_message(self, format: str, *args: object) -> None:
         pass
@@ -68,6 +88,7 @@ def immich(start_host_program: Callable) -> Iterator[FakeImmich]:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     program = start_host_program("immich", "immich-fake-server-host")
     program.wait_log(r"Immich", timeout=10)
+    server.program = program
     yield server
     server.shutdown()
     server.server_close()
@@ -102,3 +123,52 @@ def test_next_image_works_while_stopped(
     press_button(API_PORT, "Next image")
     time.sleep(1.5)
     assert len(immich.photos) == 1
+
+
+def test_search_body(immich: FakeImmich, press_button: Callable) -> None:
+    """One random favourite from one of the albums: Immich wants photos to be in all albums listed."""
+    press_button(API_PORT, "Next image")
+    time.sleep(1)
+    (body,) = immich.bodies
+    (album,) = body.pop("albumIds")
+    assert album in ALBUM_IDS
+    assert body == {
+        "size": 1,
+        "type": "IMAGE",
+        "isFavorite": True,
+        "withExif": True,
+        "withPeople": False,
+    }
+
+
+def test_caption(immich: FakeImmich, press_button: Callable) -> None:
+    press_button(API_PORT, "Next image")
+    immich.program.wait_log(r"'Photo date' >> '14-07-2023'")
+    immich.program.wait_log(r"'Photo location' >> 'Lisbon, Portugal'")
+
+
+def test_empty_album_tries_another(immich: FakeImmich, press_button: Callable) -> None:
+    empty = "9c5e2bd7-3b0f-4bb1-90b4-4a2e0e6a7b3d"
+    immich.empty_albums = {empty}
+    for _ in range(4):
+        press_button(API_PORT, "Next image")
+        time.sleep(1)
+    assert len(immich.photos) >= 3
+    assert not immich.empty_albums.issuperset(immich.bodies[-1]["albumIds"])
+
+
+def test_album_changed_at_runtime(immich: FakeImmich, press_button: Callable) -> None:
+    press_button(API_PORT, "Holiday album")
+    time.sleep(1)
+    assert immich.bodies[-1]["albumIds"] == [HOLIDAY_ALBUM_ID]
+    assert immich.photos
+
+
+def test_next_image_while_loading_is_not_lost(
+    immich: FakeImmich, press_button: Callable
+) -> None:
+    immich.photo = bmp(1000)  # decoded in pieces, over many loops
+    press_button(API_PORT, "Skip twice")
+    immich.program.wait_log(r"Image still loading, showing the next one after it")
+    time.sleep(3)
+    assert len(immich.photos) == 2

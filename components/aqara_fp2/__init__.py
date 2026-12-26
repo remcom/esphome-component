@@ -4,6 +4,7 @@ from esphome.components import i2c, uart
 import esphome.config_validation as cv
 from esphome.const import CONF_ID, CONF_RESET_PIN, CONF_SENSITIVITY
 from esphome.core import CORE
+import esphome.final_validate as fv
 from esphome.types import ConfigType
 
 CODEOWNERS = ["@remcom"]
@@ -25,6 +26,7 @@ CONF_PRESENCE_SENSITIVITY = "presence_sensitivity"
 CONF_INTERFERENCE_GRID = "interference_grid"
 CONF_EXIT_GRID = "exit_grid"
 CONF_EDGE_GRID = "edge_grid"
+CONF_TARGET_UPDATE_INTERVAL = "target_update_interval"
 CONF_ZONES = "zones"
 CONF_GRID = "grid"
 CONF_PRESENCE = "presence"
@@ -149,6 +151,10 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(
                 CONF_MOTION_TIMEOUT, default="30s"
             ): cv.positive_time_period_milliseconds,
+            # Least time between two positions of a target; the radar reports several times per second
+            cv.Optional(
+                CONF_TARGET_UPDATE_INTERVAL, default="0ms"
+            ): cv.positive_time_period_milliseconds,
             cv.Optional(CONF_ZONES): cv.All(
                 cv.ensure_list(ZONE_SCHEMA), cv.Length(max=MAX_ZONES)
             ),
@@ -158,6 +164,23 @@ CONFIG_SCHEMA = cv.All(
     .extend(cv.COMPONENT_SCHEMA),
     cv.require_esphome_version(2026, 12, 0),
 )
+
+
+def zone_key(index: int) -> str:
+    """Config key of the zone at 0-based `index` (zones are numbered from 1)."""
+    return f"zone_{index + 1}"
+
+
+def validate_zone_keys(config: ConfigType) -> None:
+    """Platform final validator: every `zone_<n>` key must have a zone in the hub."""
+    zone_count = len(fv.full_config.get().get(DOMAIN, {}).get(CONF_ZONES, []))
+    for index in range(zone_count, MAX_ZONES):
+        if zone_key(index) in config:
+            raise cv.Invalid(
+                f"{zone_key(index)} refers to a zone that is not defined under "
+                f"{DOMAIN}: zones ({zone_count} defined)",
+                path=[zone_key(index)],
+            )
 
 
 def _final_validate(config: ConfigType) -> None:
@@ -200,6 +223,11 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_left_right_reverse(config[CONF_LEFT_RIGHT_REVERSE]))
     cg.add(var.set_presence_sensitivity(config[CONF_PRESENCE_SENSITIVITY]))
     cg.add(var.set_radar_timeout(config[CONF_RADAR_TIMEOUT].total_milliseconds))
+    cg.add(
+        var.set_target_update_interval(
+            config[CONF_TARGET_UPDATE_INTERVAL].total_milliseconds
+        )
+    )
     cg.add(var.set_motion_timeout(config[CONF_MOTION_TIMEOUT].total_milliseconds))
 
     cg.add_optional(var.set_interference_grid, config.get(CONF_INTERFERENCE_GRID))

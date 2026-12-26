@@ -64,6 +64,11 @@ def test_phase_group_all_or_none(schema: Callable[[ConfigType], ConfigType]) -> 
         schema({**REQUIRED, **partial})
 
 
+def test_frequency_is_optional(schema: Callable[[ConfigType], ConfigType]) -> None:
+    assert "frequency" not in schema(dict(REQUIRED))
+    assert "frequency" in schema({**REQUIRED, "frequency": "grid_frequency"})
+
+
 def test_serial_number_limits(schema: Callable[[ConfigType], ConfigType]) -> None:
     """serial_number must be ASCII and fit the 7 Reg_text registers (14 chars)."""
     assert schema({**REQUIRED, "serial_number": "A" * 14})

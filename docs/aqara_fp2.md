@@ -15,7 +15,7 @@ external_components:
   - source:
       type: git
       url: https://github.com/remcom/esphome-component
-      ref: main
+      ref: 2026.12.1
     components:
       - aqara_fp2
 ```
@@ -23,6 +23,8 @@ external_components:
 Requires ESPHome 2026.12.0 or newer.
 
 ## Configuration
+
+A complete device configuration: [`examples/aqara_fp2/aqara-fp2.yaml`](../examples/aqara_fp2/aqara-fp2.yaml).
 
 The radar runs at 890000 baud, 8N1; the `uart` bus must have both TX and RX pins. At that speed
 the default 256-byte receive buffer fills in 3 ms, so radar frames are lost whenever the main loop
@@ -90,6 +92,7 @@ The pin numbers above are placeholders; use the ones of your FP2 board.
 | `exit_grid` | — | Grid of entrance/exit cells |
 | `edge_grid` | — | Grid marking the detection boundary |
 | `zones` | — | Up to 30 detection zones, each with `grid` and `sensitivity` (default `medium`). Zone entities go on the `binary_sensor` platform as `zone_1`, `zone_2`, … in the order of this list |
+| `target_update_interval` | `0ms` | Least time between two published positions of a target. The radar reports several times per second, which fills Home Assistant's history; `1s` is plenty for a map. `target_count`, `has_target` and a target that appears or disappears are never delayed |
 | `motion_timeout` | `30s` | Turn the `motion` binary sensors off when no movement event arrived for this long, see [Presence and motion](#presence-and-motion); `0s` keeps them on until leave or empty |
 | `radar_timeout` | `60s` | Mark the radar lost when it sends nothing for this long, see [Radar watchdog](#radar-watchdog); `0s` disables |
 | `accel` | — | On-board accelerometer: `i2c_id`, `address` (default `0x27`). Sampled every 100 ms |
@@ -149,6 +152,14 @@ switch:
     location_report:
       name: Report targets
 
+select:
+  - platform: aqara_fp2
+    presence_sensitivity:   # low, medium, high
+      name: Presence sensitivity
+    zone_1:                 # zone_1 … zone_30
+      sensitivity:
+        name: Sofa sensitivity
+
 button:
   - platform: aqara_fp2
     restart_radar:      # pulses reset_pin and reconfigures the radar
@@ -158,6 +169,11 @@ button:
 `restart_radar` resets the radar through `reset_pin` and sends the configuration again on its first
 heartbeat; without a `reset_pin` it only reconfigures. Pressing it with the log open shows the
 radar's start-up, which otherwise happens before a log client can connect.
+
+The `select` entities change the sensitivity without a new firmware. The choice is stored and from then
+on replaces `presence_sensitivity` or the zone's `sensitivity` in the configuration, also after a
+restart. If the radar does not acknowledge a change, the select goes back to the last value the radar
+did acknowledge.
 
 ### Presence and motion
 
@@ -199,9 +215,12 @@ again.
 ### Radar watchdog
 
 When the radar sends nothing for `radar_timeout`, the component sets a warning, marks the radar
-entities unknown and sends the configuration again on the next heartbeat. A radar that resets on
-its own is only reconfigured this way if it stays silent for at least `radar_timeout`; a faster
-restart is not detected yet, because a restart heartbeat cannot be told apart from a regular one.
+entities unknown and sends the configuration again on the next heartbeat.
+
+A radar that resets on its own and is back sooner is recognised by its question for the mounting tilt,
+which it asks only when it starts: when that comes more than 5 s after the configuration was sent, the
+component logs a warning and configures the radar again. This has been tested against a simulated
+radar only.
 
 How often the radar sends its heartbeat while nothing happens in the room has not been confirmed
 on hardware yet. If the warning shows up in an empty room although the radar works, raise
@@ -210,7 +229,6 @@ on hardware yet. If the warning shows up in an empty room although the radar wor
 ## Scope / Limitations
 
 - Fall detection is not implemented.
-- A radar that restarts faster than `radar_timeout` is not reconfigured (see above).
 - Radar frames longer than 96 bytes (for example thermal data, which the stock start-up sequence
   enables) are checked and acknowledged but not processed.
 - The accelerometer is sampled at a fixed 100 ms: the stock firmware's orientation and vibration

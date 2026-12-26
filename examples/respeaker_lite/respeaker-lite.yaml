@@ -12,7 +12,7 @@ substitutions:
   friendly_name: ReSpeaker Lite
 
 packages:
-  respeaker_lite: github://remcom/esphome-component/examples/respeaker_lite/respeaker-lite-base.yaml@main
+  respeaker_lite: github://remcom/esphome-component/examples/respeaker_lite/respeaker-lite-base.yaml@2026.12.1
 
 wifi:
   ssid: !secret wifi_ssid

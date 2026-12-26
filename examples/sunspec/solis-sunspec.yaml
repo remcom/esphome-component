@@ -1,0 +1,214 @@
+# =============================================================================
+# Solis inverter as a SunSpec PV inverter, for a Victron Cerbo GX and others
+#
+# An ESP32 with an RS485 transceiver on the COM port of a Solis single-phase
+# string inverter (input registers 3000 and up). Other inverters work the same
+# way: replace the Modbus registers with those of your inverter.
+# Docs: docs/sunspec.md
+#
+# Copy this file into your ESPHome config directory, put wifi_ssid, wifi_password and api_encryption_key
+# in secrets.yaml, and install (ESPHome 2026.12 or newer).
+# =============================================================================
+
+substitutions:
+  name: solis-inverter
+  friendly_name: Solis inverter
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+external_components:
+  - source: github://remcom/esphome-component@2026.12.1
+    components: [sunspec]
+
+logger:
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    encryption: {}
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+
+captive_portal:
+
+uart:
+  id: rs485
+  tx_pin: GPIO19
+  rx_pin: GPIO22
+  baud_rate: 9600
+
+modbus:
+  id: modbus_bus
+  uart_id: rs485
+  send_wait_time: 300ms
+
+modbus_controller:
+  - id: inverter
+    address: 1
+    modbus_id: modbus_bus
+    update_interval: 5s
+
+# Addresses are one lower than in the Solis documentation
+sensor:
+  - platform: modbus_controller
+    modbus_controller_id: inverter
+    id: ac_power
+    name: AC power
+    register_type: read
+    address: 3004
+    value_type: U_DWORD
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 0
+  - platform: modbus_controller
+    modbus_controller_id: inverter
+    id: dc_power
+    name: DC power
+    register_type: read
+    address: 3006
+    value_type: U_DWORD
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 0
+  - platform: modbus_controller
+    modbus_controller_id: inverter
+    id: energy_total
+    name: Total energy
+    register_type: read
+    address: 3008
+    value_type: U_DWORD
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 0
+  - platform: modbus_controller
+    modbus_controller_id: inverter
+    id: dc_voltage
+    name: DC voltage
+    register_type: read
+    address: 3021
+    value_type: U_WORD
+    unit_of_measurement: V
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 1
+    filters:
+      - multiply: 0.1
+  - platform: modbus_controller
+    modbus_controller_id: inverter
+    id: dc_current
+    name: DC current
+    register_type: read
+    address: 3022
+    value_type: U_WORD
+    unit_of_measurement: A
+    device_class: current
+    state_class: measurement
+    accuracy_decimals: 1
+    filters:
+      - multiply: 0.1
+  - platform: modbus_controller
+    modbus_controller_id: inverter
+    id: ac_voltage
+    name: AC voltage
+    register_type: read
+    address: 3035
+    value_type: U_WORD
+    unit_of_measurement: V
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 1
+    filters:
+      - multiply: 0.1
+  - platform: modbus_controller
+    modbus_controller_id: inverter
+    id: inverter_temperature
+    name: Inverter temperature
+    register_type: read
+    address: 3041
+    value_type: U_WORD
+    unit_of_measurement: °C
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    filters:
+      - multiply: 0.1
+  - platform: modbus_controller
+    modbus_controller_id: inverter
+    id: ac_frequency
+    name: Grid frequency
+    register_type: read
+    address: 3042
+    value_type: U_WORD
+    unit_of_measurement: Hz
+    device_class: frequency
+    state_class: measurement
+    accuracy_decimals: 2
+    filters:
+      - multiply: 0.01
+  - platform: sunspec
+    power_limit:
+      name: Requested power limit
+    connected_clients:
+      name: SunSpec clients
+
+binary_sensor:
+  - platform: modbus_controller
+    modbus_controller_id: inverter
+    id: inverter_fault
+    name: Inverter fault
+    device_class: problem
+    register_type: read
+    address: 3071
+    bitmask: 0x0008
+  - platform: sunspec
+    limiting:
+      name: Power limited
+
+number:
+  - platform: modbus_controller
+    modbus_controller_id: inverter
+    id: power_limit
+    name: Limit output power
+    register_type: holding
+    address: 3051
+    value_type: S_WORD
+    unit_of_measurement: "%"
+    entity_category: config
+    mode: box
+    min_value: 0
+    max_value: 110  # 110 = no limit
+    multiply: 100
+
+sunspec:
+  manufacturer: Solis
+  model: S6-GR1P3K-M
+  serial_number: "12345678"
+  rated_power: 3000
+  ac_power: ac_power
+  ac_voltage: ac_voltage
+  ac_frequency: ac_frequency
+  temperature: inverter_temperature
+  energy_total: energy_total
+  dc_power: dc_power
+  dc_voltage: dc_voltage
+  dc_current: dc_current
+  fault: inverter_fault
+  power_limit_number_id: power_limit
+  # Recommended: only the energy manager may connect
+  # allowed_ips: 192.168.1.10

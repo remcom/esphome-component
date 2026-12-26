@@ -28,15 +28,22 @@ void RespeakerLite::setup() {
   // Reset the XMOS (active high) and give it time to boot
   setup_output_pin(this->reset_pin_, false);
   pulse_pin(this->reset_pin_, true, 1000);
-  this->set_timeout(BOOT_DELAY_MS, [this]() { this->check_version_after_boot_(); });
+  this->set_timeout(BOOT_DELAY_MS, [this]() { this->check_version_after_boot_(BOOT_VERSION_ATTEMPTS); });
 }
 
-void RespeakerLite::check_version_after_boot_() {
-  this->boot_checked_ = true;
+void RespeakerLite::check_version_after_boot_(uint8_t attempts_left) {
   if (!this->dfu_get_version_()) {
+    if (attempts_left > 1) {
+      // Still booting, or a glitch on the bus: failing here would leave the device without audio until a restart
+      this->set_timeout(BOOT_VERSION_INTERVAL_MS,
+                        [this, attempts_left]() { this->check_version_after_boot_(attempts_left - 1); });
+      return;
+    }
+    this->boot_checked_ = true;
     this->mark_failed(LOG_STR("No response from the XMOS"));
     return;
   }
+  this->boot_checked_ = true;
   if (!this->has_firmware_() || this->version_matches_()) {
     this->set_ready_();
     return;

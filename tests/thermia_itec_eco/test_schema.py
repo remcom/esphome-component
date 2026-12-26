@@ -113,6 +113,7 @@ def full_config(hub_config: ConfigType) -> Iterator[None]:
         ("number", "room_setpoint"),
         ("button", "hot_water_top_up"),
         ("switch", "room_sensor"),
+        ("binary_sensor", "room_sensor_active"),
     ],
 )
 def test_controls_need_room_sensor(
@@ -127,3 +128,26 @@ def test_controls_need_room_sensor(
     # A platform entry without the control needs nothing.
     with full_config({"id": ID("hub")}):
         module.FINAL_VALIDATE_SCHEMA({"thermia_itec_eco_id": ID("hub")})
+
+
+@pytest.mark.parametrize("key", ["water_flow", "heat_output", "cop"])
+def test_estimates_need_heat_estimate(thermia: ModuleType, key: str) -> None:
+    module = importlib.import_module("components.thermia_itec_eco.sensor")
+    config = {"thermia_itec_eco_id": ID("hub"), key: {}}
+    with (
+        full_config({"id": ID("hub")}),
+        pytest.raises(cv.Invalid, match="heat_estimate"),
+    ):
+        module.FINAL_VALIDATE_SCHEMA(config)
+    with full_config({"id": ID("hub"), "heat_estimate": {"power": ID("power")}}):
+        module.FINAL_VALIDATE_SCHEMA(config)
+
+
+def test_cop_needs_power(thermia: ModuleType) -> None:
+    module = importlib.import_module("components.thermia_itec_eco.sensor")
+    with full_config({"id": ID("hub"), "heat_estimate": {}}):
+        module.FINAL_VALIDATE_SCHEMA(
+            {"thermia_itec_eco_id": ID("hub"), "heat_output": {}}
+        )
+        with pytest.raises(cv.Invalid, match="electrical power"):
+            module.FINAL_VALIDATE_SCHEMA({"thermia_itec_eco_id": ID("hub"), "cop": {}})

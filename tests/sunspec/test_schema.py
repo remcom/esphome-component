@@ -119,6 +119,32 @@ def test_only_one_write_back_path(schema: Callable[[ConfigType], ConfigType]) ->
         )
 
 
+def test_power_limit_multiply_needs_register(
+    schema: Callable[[ConfigType], ConfigType],
+) -> None:
+    register = {"modbus_controller_id": "modbus_master", "power_limit_register": 3051}
+    assert schema({**MINIMAL, **register, "power_limit_multiply": 100})
+    with pytest.raises(cv.Invalid, match="power_limit_register"):
+        schema({**MINIMAL, "power_limit_multiply": 100})
+    # 100 % times the factor must fit the register
+    with pytest.raises(cv.Invalid):
+        schema({**MINIMAL, **register, "power_limit_multiply": 656})
+
+
+def test_restore_full_power_needs_a_write_back(
+    schema: Callable[[ConfigType], ConfigType],
+) -> None:
+    with pytest.raises(cv.Invalid, match="restore_full_power_after"):
+        schema({**MINIMAL, "restore_full_power_after": "5min"})
+    assert schema(
+        {
+            **MINIMAL,
+            "restore_full_power_after": "5min",
+            "power_limit_number_id": "power_limit",
+        }
+    )
+
+
 def _final_validate(sunspec: ModuleType, full_config: dict, config: dict) -> None:
     token = fv.full_config.set(full_config)
     try:

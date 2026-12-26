@@ -8,6 +8,10 @@ packages:
   base: !include ../common/host.yaml
   grid_meter: !include common.yaml
 
+# Entity states are logged at VERBOSE; the test reads them from the log
+logger:
+  level: VERBOSE
+
 sensor:
   - platform: template
     id: voltage_l2

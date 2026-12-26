@@ -4,12 +4,16 @@
 #include <memory>
 
 #include "esphome/components/sensor/sensor.h"
+#include "esphome/components/sensor/sensor_with_dedup.h"
 #include "esphome/components/socket/ipv4_allow.h"
 #include "esphome/components/socket/socket.h"
 #include "esphome/core/component.h"
 #include "esphome/core/defines.h"
 #include "esphome/core/helpers.h"
 
+#ifdef USE_BINARY_SENSOR
+#include "esphome/components/binary_sensor/binary_sensor.h"
+#endif
 #ifdef USE_SUNSPEC_MODBUS_CONTROLLER
 #include "esphome/components/modbus_controller/modbus_controller.h"
 #endif
@@ -32,6 +36,7 @@ static constexpr uint16_t NI_UINT16 = 0xFFFF;  // uint16 / enum16 not implemente
 static constexpr uint16_t ST_OFF = 1;
 static constexpr uint16_t ST_SLEEPING = 2;
 static constexpr uint16_t ST_MPPT = 4;
+static constexpr uint16_t ST_FAULT = 7;
 
 // Model 123 (Immediate Controls) register addresses
 static constexpr uint16_t REG_CONN = 40154;
@@ -61,6 +66,9 @@ enum SensorSlot : uint8_t {
   SLOT_DC_POWER,
   SLOT_DC_VOLTAGE,
   SLOT_DC_CURRENT,
+  SLOT_APPARENT_POWER,
+  SLOT_REACTIVE_POWER,
+  SLOT_POWER_FACTOR,
   SLOT_COUNT,
 };
 
@@ -72,6 +80,12 @@ struct Client {
 };
 
 class SunspecComponent : public Component {
+  SUB_SENSOR_WITH_DEDUP(power_limit, float)
+  SUB_SENSOR_WITH_DEDUP(connected_clients, uint8_t)
+#ifdef USE_BINARY_SENSOR
+  SUB_BINARY_SENSOR(limiting)
+#endif
+
  public:
   // String arguments must outlive the component (codegen passes string literals)
   SunspecComponent(const char *manufacturer, const char *model, uint32_t rated_power, int8_t power_sf,
@@ -110,11 +124,23 @@ class SunspecComponent : public Component {
   void set_dc_power(sensor::Sensor *s) { this->sensors_[SLOT_DC_POWER] = s; }
   void set_dc_voltage(sensor::Sensor *s) { this->sensors_[SLOT_DC_VOLTAGE] = s; }
   void set_dc_current(sensor::Sensor *s) { this->sensors_[SLOT_DC_CURRENT] = s; }
+  void set_apparent_power(sensor::Sensor *s) { this->sensors_[SLOT_APPARENT_POWER] = s; }
+  void set_reactive_power(sensor::Sensor *s) { this->sensors_[SLOT_REACTIVE_POWER] = s; }
+  void set_power_factor(sensor::Sensor *s) { this->sensors_[SLOT_POWER_FACTOR] = s; }
+#ifdef USE_SUNSPEC_FAULT
+  void set_fault(binary_sensor::BinarySensor *s) { this->fault_ = s; }
+#endif
+
+  /// Revert timeout for clients that leave WMaxLimPct_RvrtTms at "not implemented"; 0 = none
+  void set_default_revert_timeout(uint32_t timeout_ms) { this->default_revert_ms_ = timeout_ms; }
+  /// Disable the limit this long after boot unless a limit command arrives first
+  void set_restore_full_power_after(uint32_t delay_ms) { this->restore_full_power_ms_ = delay_ms; }
 
 #ifdef USE_SUNSPEC_MODBUS_CONTROLLER
-  void set_modbus_controller(modbus_controller::ModbusController *ctrl, uint16_t reg) {
+  void set_modbus_controller(modbus_controller::ModbusController *ctrl, uint16_t reg, uint16_t multiply) {
     this->controller_ = ctrl;
     this->power_limit_register_ = reg;
+    this->power_limit_multiply_ = multiply;
     this->limit_writer_.set_parent(ctrl->hub());
     this->limit_writer_.set_address(ctrl->device_address());
   }
@@ -150,11 +176,15 @@ class SunspecComponent : public Component {
   sensor::Sensor *sensors_[SLOT_COUNT]{};
   uint32_t sensor_last_update_[SLOT_COUNT]{};
   bool slot_fresh_[SLOT_COUNT]{};
+#ifdef USE_SUNSPEC_FAULT
+  binary_sensor::BinarySensor *fault_{nullptr};
+#endif
 
   // Power limit write-back
 #ifdef USE_SUNSPEC_MODBUS_CONTROLLER
   modbus_controller::ModbusController *controller_{nullptr};
   uint16_t power_limit_register_{0};
+  uint16_t power_limit_multiply_{1};  // register units per percent
   // Writes the limit on the controller's bus; a failed write is reported back and retried
   class LimitWriter : public modbus::ModbusClientDevice {
    public:
@@ -184,6 +214,8 @@ class SunspecComponent : public Component {
   // WMaxLimPct_RvrtTms: revert to WMaxLim_Ena = 0 when no new limit command arrives in time
   uint32_t revert_start_ms_{0};
   uint32_t revert_after_ms_{0};  // 0 = no revert pending
+  uint32_t default_revert_ms_{0};
+  optional<uint32_t> restore_full_power_ms_{};
 
   // Register bank
   uint16_t registers_[REG_COUNT]{};
@@ -210,6 +242,8 @@ class SunspecComponent : public Component {
   void apply_power_limit_();
   void forward_power_limit_();
   void close_client_(Client &c);
+  void publish_connected_clients_();
+  void publish_power_limit_();
   uint8_t client_index_(const Client &c) const { return static_cast<uint8_t>(&c - this->clients_.get()); }
   // Sensor state, or NaN when unset / never updated / stale
   float fresh_state_(uint8_t slot);

@@ -1,7 +1,16 @@
 import esphome.codegen as cg
 from esphome.components import sensor, uart
 import esphome.config_validation as cv
-from esphome.const import CONF_TEMPERATURE, CONF_TIMEOUT
+from esphome.const import (
+    CONF_ID,
+    CONF_PLATFORM,
+    CONF_POWER,
+    CONF_SENSOR,
+    CONF_TEMPERATURE,
+    CONF_TIMEOUT,
+    CONF_UPDATE_INTERVAL,
+)
+from esphome.core import CORE, ID
 import esphome.final_validate as fv
 from esphome.types import ConfigType
 
@@ -16,6 +25,8 @@ ThermiaItecEco = thermia_itec_eco_ns.class_(
 
 CONF_THERMIA_ITEC_ECO_ID = "thermia_itec_eco_id"
 CONF_BUS_TIMEOUT = "bus_timeout"
+CONF_FLOW_PER_PUMP_PERCENT = "flow_per_pump_percent"
+CONF_HEAT_ESTIMATE = "heat_estimate"
 CONF_ROOM_SENSOR = "room_sensor"
 
 # The display panel is the bus master: Modbus RTU at 9600 baud, 8E1.
@@ -28,6 +39,21 @@ ROOM_SENSOR_SCHEMA = cv.Schema(
     }
 )
 
+HEAT_ESTIMATE_SCHEMA = cv.Schema(
+    {
+        # m³/h of water per % of circulation pump speed; the heat pump does not measure flow
+        cv.Required(CONF_FLOW_PER_PUMP_PERCENT): cv.float_range(
+            min=0, max=1, min_included=False
+        ),
+        # Electrical power of the heat pump in W, for the COP
+        cv.Optional(CONF_POWER): cv.use_id(sensor.Sensor),
+        cv.Optional(CONF_UPDATE_INTERVAL, default="60s"): cv.All(
+            cv.positive_time_period_milliseconds,
+            cv.Range(min=cv.TimePeriod(seconds=1)),
+        ),
+    }
+)
+
 CONFIG_SCHEMA = cv.All(
     cv.Schema(
         {
@@ -36,6 +62,7 @@ CONFIG_SCHEMA = cv.All(
                 CONF_BUS_TIMEOUT, default="30s"
             ): cv.positive_time_period_milliseconds,
             cv.Optional(CONF_ROOM_SENSOR): ROOM_SENSOR_SCHEMA,
+            cv.Optional(CONF_HEAT_ESTIMATE): HEAT_ESTIMATE_SCHEMA,
         }
     )
     .extend(uart.UART_DEVICE_SCHEMA)
@@ -79,6 +106,14 @@ def require_room_sensor(*keys: str):
     return validator
 
 
+def _is_homeassistant_sensor(sensor_id: ID) -> bool:
+    return any(
+        conf[CONF_ID] == sensor_id and conf[CONF_PLATFORM] == "homeassistant"
+        for conf in CORE.config.get(CONF_SENSOR, [])
+        if CONF_ID in conf
+    )
+
+
 async def to_code(config: ConfigType) -> None:
     var = await uart.new_uart_component(config)
 
@@ -91,3 +126,15 @@ async def to_code(config: ConfigType) -> None:
                 temperature, room_config[CONF_TIMEOUT].total_milliseconds
             )
         )
+        if _is_homeassistant_sensor(room_config[CONF_TEMPERATURE]):
+            # The timeout then runs only while Home Assistant is disconnected
+            cg.add_define("USE_THERMIA_ITEC_ECO_API_INPUT")
+    if (heat_config := config.get(CONF_HEAT_ESTIMATE)) is not None:
+        cg.add_define("USE_THERMIA_ITEC_ECO_HEAT_ESTIMATE")
+        cg.add(
+            var.set_heat_estimate(
+                heat_config[CONF_FLOW_PER_PUMP_PERCENT],
+                heat_config[CONF_UPDATE_INTERVAL].total_milliseconds,
+            )
+        )
+        await cg.add_variable(var.set_power_input, heat_config.get(CONF_POWER))

@@ -30,7 +30,7 @@ Per-phase registers step by 2 per phase: L1 at the base address, L2 at base+2, L
 | 0x000C–0x0011 | Current L1/L2/L3    | int32  | ÷1000 A      | positive magnitude; hold-on-NaN |
 | 0x0012–0x0017 | Active power L1/L2/L3 | int32 | ÷10 W       | positive = import              |
 | 0x0028–0x0029 | Total active power  | int32  | ÷10 W        | sum of configured phases       |
-| 0x0033        | Frequency           | uint16 | ÷10 Hz       | hardcoded 50.0 Hz              |
+| 0x0033        | Frequency           | uint16 | ÷10 Hz       | from `frequency:`, else 50.0 Hz; hold-on-NaN |
 | 0x0034–0x0035 | Energy import total | int32  | ÷10 kWh      | T1+T2                          |
 | 0x0040–0x0041 | L1 energy import    | int32  | ÷10 kWh      | = total (DSMR has no per-phase energy) |
 | 0x0046–0x0047 | L1 energy export    | int32  | ÷10 kWh      | = total (DSMR has no per-phase energy) |
@@ -50,6 +50,8 @@ Per-phase registers step by 2 per phase: L1 at the base address, L2 at base+2, L
 
 ## Usage
 
+A complete device configuration: [`examples/grid_meter/dsmr-grid-meter.yaml`](../examples/grid_meter/dsmr-grid-meter.yaml).
+
 Add to your ESPHome YAML (e.g. `p1.yaml`):
 
 ```yaml
@@ -57,7 +59,7 @@ external_components:
   - source:
       type: git
       url: https://github.com/remcom/esphome-component
-      ref: main
+      ref: 2026.12.1
     refresh: 1d
     components:
       - grid_meter
@@ -124,6 +126,23 @@ All eight sensor keys are required. The sensor IDs must match `id:` fields on se
 | `serial_number` | *(zeros)* | Up to 14 ASCII characters, reported in the EM24 serial registers. Set a unique value per device — VRM uses it to identify the meter (recommended when running more than one). |
 | `data_timeout` | `30s` | Suspend the Modbus server when one of the configured phases gets no valid power reading for this long, so the Cerbo marks the meter offline instead of trusting stale data. Only publishes of the power sensors (`power_import`/`power_export`, per phase) count: voltage, current or energy updates do not keep the server up when power is frozen. The power sensors must therefore publish at least once per `data_timeout` (DSMR does every telegram; mind `delta`/`throttle` filters). `0s` disables the watchdog; the server then also serves zeros until the first reading arrives. |
 | `allowed_ips` | *(any)* | IPv4 addresses or networks (`192.168.1.10`, `192.168.1.0/24`) that may connect; others are closed at once (logged at most every 5 s). Modbus TCP has no authentication, so set this to the Cerbo's address when the ESP is on a shared network. |
+| `frequency` | *(50.0 Hz)* | Sensor with the grid frequency in Hz. DSMR does not provide it, but an inverter or another meter may. |
+
+### Status entities
+
+```yaml
+binary_sensor:
+  - platform: grid_meter
+    client_connected:
+      name: Grid meter client connected
+    data_valid:
+      name: Grid meter data valid
+```
+
+| Key | Description |
+|-----|-------------|
+| `client_connected` | On while a Modbus TCP client (normally the Cerbo GX) is connected. Any client counts, not only a Cerbo |
+| `data_valid` | On while every configured phase has a current power reading, that is, while the meter answers. Off before the first reading and after `data_timeout` |
 
 ### Three-phase mode
 

@@ -6,6 +6,7 @@ aqara_fp2:
   left_right_reverse: false
   presence_sensitivity: medium
   motion_timeout: 1s
+  target_update_interval: 1s
   interference_grid: |-
     . . . . . . . . . . . . . .
     . . . . . . . . . . . . . .
@@ -82,6 +83,16 @@ event:
         - logger.log:
             format: "Movement event %s"
             args: [event_type.c_str()]
+
+select:
+  - platform: aqara_fp2
+    presence_sensitivity:
+      id: presence_sensitivity
+      name: Presence sensitivity
+    zone_1:
+      sensitivity:
+        id: sofa_sensitivity
+        name: Sofa sensitivity
 
 text_sensor:
   - platform: aqara_fp2

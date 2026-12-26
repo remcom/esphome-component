@@ -45,7 +45,7 @@ The device config loads everything else as a remote package:
 
 ```yaml
 packages:
-  respeaker_lite: github://remcom/esphome-component/examples/respeaker_lite/respeaker-lite-base.yaml@main
+  respeaker_lite: github://remcom/esphome-component/examples/respeaker_lite/respeaker-lite-base.yaml@2026.12.1
 ```
 
 Override any substitution of [`respeaker-lite-base.yaml`](../examples/respeaker_lite/respeaker-lite-base.yaml)
@@ -71,7 +71,7 @@ external_components:
   - source:
       type: git
       url: https://github.com/remcom/esphome-component
-      ref: main
+      ref: 2026.12.1
     components:
       - respeaker_lite
 ```
@@ -92,7 +92,7 @@ respeaker_lite:
   i2c_id: internal_i2c
   reset_pin: GPIO2
   firmware:
-    url: https://github.com/remcom/esphome-component/raw/main/firmware/respeaker_lite/respeaker_lite_i2s_dfu_firmware_48k_v1.1.0.bin
+    url: https://github.com/remcom/esphome-component/raw/2026.12.1/firmware/respeaker_lite/respeaker_lite_i2s_dfu_firmware_48k_v1.1.0.bin
     version: "1.1.0"
     md5: 9297155d1bf3eb21a9d4db52a89ea0c6
     on_begin:
@@ -159,7 +159,7 @@ ESP32 image (about 270 KB for v1.1.0). This repository has a copy of Seeed's v1.
 |--------|-------------|
 | `respeaker_lite.mute_speaker` | Mutes the speaker amplifier, e.g. in `on_shutdown` to prevent a pop on restart. |
 | `respeaker_lite.unmute_speaker` | Unmutes the speaker amplifier. |
-| `respeaker_lite.flash` | Flashes the bundled firmware now, also when the version already matches. Ignored (with a warning) during the first 3 s after boot, while an update runs, and when the component has failed. |
+| `respeaker_lite.flash` | Flashes the bundled firmware now, also when the version already matches. Ignored (with a warning) until the version has been read after boot (3 s), while an update runs, and when the component has failed. |
 
 From a lambda: `id(respeaker).is_failed()`, `id(respeaker).is_dfu_running()` and
 `id(respeaker).get_firmware_version()` (`major << 16 | minor << 8 | patch`, 0 until read).
@@ -172,7 +172,7 @@ the `mic_mute` binary sensor.
 
 ## How it works
 
-- `setup()` pulses the reset pin and reads the version 3 s later. When a firmware is bundled and the
+- `setup()` pulses the reset pin and reads the version 3 s later (up to 5 attempts, 1 s apart, for an XMOS that starts slowly). When a firmware is bundled and the
   version differs, it starts the DFU transfer in `loop()`: 128-byte blocks, as many per loop as the
   XMOS accepts within 20 ms (it reports how long to wait before the next status request). Then it
   reboots the XMOS and checks the new version.

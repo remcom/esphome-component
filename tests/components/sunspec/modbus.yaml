@@ -10,3 +10,6 @@ sunspec:
   - id: !extend sunspec_server
     modbus_controller_id: modbus_master
     power_limit_register: 3051
+    power_limit_multiply: 100  # 0.01 %
+    default_revert_timeout: 3s
+    restore_full_power_after: 5s

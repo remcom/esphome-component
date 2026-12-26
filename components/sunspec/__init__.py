@@ -1,16 +1,19 @@
 from esphome import automation
 import esphome.codegen as cg
-from esphome.components import modbus_controller, number, sensor, socket
+from esphome.components import binary_sensor, modbus_controller, number, sensor, socket
 from esphome.components.const import CONF_ALLOWED_IPS
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_ADDRESS,
+    CONF_APPARENT_POWER,
     CONF_ID,
     CONF_MAX_CONNECTIONS,
     CONF_MAX_VALUE,
     CONF_MIN_VALUE,
     CONF_MODEL,
     CONF_PORT,
+    CONF_POWER_FACTOR,
+    CONF_REACTIVE_POWER,
     CONF_TEMPERATURE,
     CONF_VERSION,
 )
@@ -46,8 +49,13 @@ CONF_DC_VOLTAGE = "dc_voltage"
 CONF_DC_CURRENT = "dc_current"
 CONF_MODBUS_CONTROLLER_ID = "modbus_controller_id"
 CONF_POWER_LIMIT_REGISTER = "power_limit_register"
+CONF_POWER_LIMIT_MULTIPLY = "power_limit_multiply"
 CONF_POWER_LIMIT_NUMBER_ID = "power_limit_number_id"
 CONF_ON_POWER_LIMIT = "on_power_limit"
+CONF_DEFAULT_REVERT_TIMEOUT = "default_revert_timeout"
+CONF_FAULT = "fault"
+CONF_RESTORE_FULL_POWER_AFTER = "restore_full_power_after"
+CONF_SUNSPEC_ID = "sunspec_id"
 
 # Largest rated power that still fits the 16-bit power registers at the maximum scale factor
 MAX_RATED_POWER = 2_000_000
@@ -86,6 +94,28 @@ def _validate_phases(config: ConfigType) -> ConfigType:
         for key in PHASE_SENSOR_KEYS:
             if key in config:
                 raise cv.Invalid(f"'{key}' requires 'phases: 3'")
+    return config
+
+
+def _validate_write_back(config: ConfigType) -> ConfigType:
+    if CONF_POWER_LIMIT_MULTIPLY in config and CONF_POWER_LIMIT_REGISTER not in config:
+        raise cv.Invalid(
+            f"'{CONF_POWER_LIMIT_MULTIPLY}' requires '{CONF_POWER_LIMIT_REGISTER}'",
+            path=[CONF_POWER_LIMIT_MULTIPLY],
+        )
+    if CONF_RESTORE_FULL_POWER_AFTER in config and not any(
+        key in config
+        for key in (
+            CONF_MODBUS_CONTROLLER_ID,
+            CONF_POWER_LIMIT_NUMBER_ID,
+            CONF_ON_POWER_LIMIT,
+        )
+    ):
+        raise cv.Invalid(
+            f"'{CONF_RESTORE_FULL_POWER_AFTER}' requires a power limit write-back or "
+            f"'{CONF_ON_POWER_LIMIT}'",
+            path=[CONF_RESTORE_FULL_POWER_AFTER],
+        )
     return config
 
 
@@ -135,18 +165,35 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_DC_POWER): cv.use_id(sensor.Sensor),
             cv.Optional(CONF_DC_VOLTAGE): cv.use_id(sensor.Sensor),
             cv.Optional(CONF_DC_CURRENT): cv.use_id(sensor.Sensor),
+            cv.Optional(CONF_APPARENT_POWER): cv.use_id(sensor.Sensor),
+            cv.Optional(CONF_REACTIVE_POWER): cv.use_id(sensor.Sensor),
+            # -1 to 1
+            cv.Optional(CONF_POWER_FACTOR): cv.use_id(sensor.Sensor),
+            cv.Optional(CONF_FAULT): cv.use_id(binary_sensor.BinarySensor),
             cv.Inclusive(CONF_MODBUS_CONTROLLER_ID, "modbus_write_back"): cv.use_id(
                 modbus_controller.ModbusController
             ),
             cv.Inclusive(
                 CONF_POWER_LIMIT_REGISTER, "modbus_write_back"
             ): cv.hex_uint16_t,
+            # Register units per percent, e.g. 100 for a register in 0.01 % (default 1)
+            cv.Optional(CONF_POWER_LIMIT_MULTIPLY): cv.int_range(min=1, max=655),
             cv.Optional(CONF_POWER_LIMIT_NUMBER_ID): cv.use_id(number.Number),
+            # Revert timeout for clients that never write WMaxLimPct_RvrtTms (0 = none)
+            cv.Optional(CONF_DEFAULT_REVERT_TIMEOUT, default="0s"): cv.All(
+                cv.positive_time_period_milliseconds,
+                cv.Range(max=cv.TimePeriod(days=1)),
+            ),
+            cv.Optional(CONF_RESTORE_FULL_POWER_AFTER): cv.All(
+                cv.positive_time_period_milliseconds,
+                cv.Range(max=cv.TimePeriod(days=1)),
+            ),
             cv.Optional(CONF_ON_POWER_LIMIT): automation.validate_automation({}),
         }
     ).extend(cv.COMPONENT_SCHEMA),
     cv.has_at_most_one_key(CONF_POWER_LIMIT_NUMBER_ID, CONF_MODBUS_CONTROLLER_ID),
     _validate_phases,
+    _validate_write_back,
     _consume_sockets,
     cv.require_esphome_version(2026, 12, 0),
 )
@@ -234,15 +281,32 @@ async def to_code(config: ConfigType) -> None:
         (CONF_DC_POWER, var.set_dc_power),
         (CONF_DC_VOLTAGE, var.set_dc_voltage),
         (CONF_DC_CURRENT, var.set_dc_current),
+        (CONF_APPARENT_POWER, var.set_apparent_power),
+        (CONF_REACTIVE_POWER, var.set_reactive_power),
+        (CONF_POWER_FACTOR, var.set_power_factor),
     ):
         await cg.add_variable(setter, config.get(conf_key))
+    if (fault_id := config.get(CONF_FAULT)) is not None:
+        cg.add_define("USE_SUNSPEC_FAULT")
+        await cg.add_variable(var.set_fault, fault_id)
+
+    cg.add(var.set_default_revert_timeout(config[CONF_DEFAULT_REVERT_TIMEOUT]))
+    cg.add_optional(
+        var.set_restore_full_power_after, config.get(CONF_RESTORE_FULL_POWER_AFTER)
+    )
 
     # Write-back code is compiled in only when configured, so configs without
     # modbus_controller / number don't need those components
     if (ctrl_id := config.get(CONF_MODBUS_CONTROLLER_ID)) is not None:
         cg.add_define("USE_SUNSPEC_MODBUS_CONTROLLER")
         ctrl = await cg.get_variable(ctrl_id)
-        cg.add(var.set_modbus_controller(ctrl, config[CONF_POWER_LIMIT_REGISTER]))
+        cg.add(
+            var.set_modbus_controller(
+                ctrl,
+                config[CONF_POWER_LIMIT_REGISTER],
+                config.get(CONF_POWER_LIMIT_MULTIPLY, 1),
+            )
+        )
 
     if (number_id := config.get(CONF_POWER_LIMIT_NUMBER_ID)) is not None:
         cg.add_define("USE_SUNSPEC_POWER_LIMIT_NUMBER")

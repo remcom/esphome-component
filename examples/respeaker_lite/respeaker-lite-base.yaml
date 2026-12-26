@@ -9,7 +9,7 @@
 # Load it from a device config, see respeaker-lite.yaml next to this file:
 #
 #   packages:
-#     respeaker_lite: github://remcom/esphome-component/examples/respeaker_lite/respeaker-lite-base.yaml@main
+#     respeaker_lite: github://remcom/esphome-component/examples/respeaker_lite/respeaker-lite-base.yaml@2026.12.1
 #
 # Based on formatBCE/Respeaker-Lite-ESPHome-integration. Do not change the pins:
 # the board layout sets them. Needs ESPHome 2026.12 or newer (wake word audio).
@@ -19,7 +19,7 @@ substitutions:
   name: respeaker-lite
   friendly_name: ReSpeaker Lite
   # Git ref of remcom/esphome-component that provides the respeaker_lite component
-  esphome_component_ref: main
+  esphome_component_ref: 2026.12.1
   # XMOS firmware flashed by the ESP32 when the XMOS runs another version
   # (Seeed's 48 kHz I2S firmware, a copy in this repository at the same ref as
   # the component). url, version and md5 belong together: a wrong version

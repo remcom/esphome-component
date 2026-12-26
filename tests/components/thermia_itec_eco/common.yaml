@@ -6,8 +6,16 @@ thermia_itec_eco:
   room_sensor:
     temperature: room_temperature_input
     timeout: 30min
+  heat_estimate:
+    flow_per_pump_percent: 0.03
+    power: heat_pump_power
+    update_interval: 3s
 
 sensor:
+  - platform: template
+    id: heat_pump_power
+    lambda: return 2500.0;
+    update_interval: 1s
   - platform: thermia_itec_eco
     supply_temperature:
       name: Supply temperature
@@ -69,6 +77,18 @@ sensor:
       name: Setback temperature
     room_factor:
       name: Room factor
+    water_flow:
+      name: Water flow
+    heat_output:
+      name: Heat output
+    cop:
+      name: COP
+    compressor_run_time:
+      name: Compressor run time
+    compressor_starts:
+      name: Compressor starts
+    defrost_count:
+      name: Defrost count
 
 binary_sensor:
   - platform: thermia_itec_eco
@@ -92,6 +112,8 @@ binary_sensor:
       name: Hot water top-up
     high_power:
       name: High power
+    room_sensor_active:
+      name: Room sensor active
 
 text_sensor:
   - platform: thermia_itec_eco

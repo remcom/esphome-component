@@ -9,6 +9,15 @@ number:
     step: 0.1
     initial_value: 21.5
 
+button:
+  - platform: template
+    name: Room input unavailable
+    on_press:
+      - sensor.template.publish:
+          id: room_temperature_input
+          state: !lambda return NAN;
+      - component.suspend: room_temperature_input
+
 sensor:
   - platform: template
     id: room_temperature_input

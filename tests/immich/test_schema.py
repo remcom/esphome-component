@@ -1,7 +1,6 @@
 """Schema validation tests — run without hardware, requires esphome installed."""
 
 from collections.abc import Callable
-import json
 from types import ModuleType
 
 import pytest
@@ -11,6 +10,7 @@ import esphome.config_validation as cv
 from esphome.types import ConfigType
 
 ALBUM_ID = "9c5e2bd7-3b0f-4bb1-90b4-4a2e0e6a7b3d"
+PERSON_ID = "4b0e7c52-9d1f-4c8a-a3e6-1f2d3c4b5a69"
 
 REQUIRED = {
     "url": "http://immich.local:2283",
@@ -32,7 +32,8 @@ def schema(immich: ModuleType) -> Callable[[ConfigType], ConfigType]:
 
 def test_valid_config_accepted(schema: Callable[[ConfigType], ConfigType]) -> None:
     result = schema(REQUIRED)
-    assert str(result["album_id"]) == ALBUM_ID
+    assert [str(album) for album in result["album_id"]] == [ALBUM_ID]
+    assert result["favorites"] is False
     assert result["update_interval"].total_milliseconds == 30000
 
 
@@ -60,21 +61,36 @@ def test_update_interval_configurable(
     assert result["update_interval"].total_milliseconds == 120000
 
 
-def test_search_body(immich: ModuleType) -> None:
-    """One random image from the album, without EXIF and people, as compact JSON."""
-    body = immich.search_body(ALBUM_ID)
-    assert " " not in body
-    assert json.loads(body) == {
-        "albumIds": [ALBUM_ID],
-        "size": 1,
-        "type": "IMAGE",
-        "withExif": False,
-        "withPeople": False,
-    }
+@pytest.mark.parametrize(
+    "selection",
+    [
+        {"album_id": [ALBUM_ID, PERSON_ID]},
+        {"person_id": PERSON_ID},
+        {"favorites": True},
+        {"album_id": ALBUM_ID, "person_id": [PERSON_ID], "favorites": True},
+    ],
+)
+def test_photo_selection(
+    schema: Callable[[ConfigType], ConfigType], selection: ConfigType
+) -> None:
+    """Albums, people and favourites, on their own or combined."""
+    base = {k: v for k, v in REQUIRED.items() if k != "album_id"}
+    assert schema({**base, **selection})
 
 
 @pytest.mark.usefixtures("immich")
-@pytest.mark.parametrize("action", ["immich.start", "immich.stop", "immich.next_image"])
+def test_set_album_id() -> None:
+    schema = automation.ACTION_REGISTRY["immich.set_album"].schema
+    assert schema({"id": "my_immich", "album_id": ALBUM_ID})["album_id"] == ALBUM_ID
+    assert schema({"id": "my_immich", "album_id": ""})["album_id"] == ""
+    with pytest.raises(cv.Invalid):
+        schema({"id": "my_immich", "album_id": "holiday"})
+
+
+@pytest.mark.usefixtures("immich")
+@pytest.mark.parametrize(
+    "action", ["immich.start", "immich.stop", "immich.next_image", "immich.set_album"]
+)
 def test_actions_registered(action: str) -> None:
     """Apply actions (no C++ classes) plus the is_running condition."""
     assert action in automation.ACTION_REGISTRY

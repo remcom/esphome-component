@@ -1,0 +1,36 @@
+# Room temperature from Home Assistant, which only sends changes. Also started by
+# tests/thermia_itec_eco/test_thermia_itec_eco.py, which plays Home Assistant on port 6063.
+substitutions:
+  device_name: thermia-homeassistant-host
+
+packages:
+  base: !include ../common/host.yaml
+
+logger:
+  level: VERBOSE
+
+api:
+  port: 6063
+  reboot_timeout: 0s
+
+uart:
+  id: uart_bus
+  port: /tmp/thermia-itec-eco-bus
+  baud_rate: 9600
+  parity: EVEN
+
+sensor:
+  - platform: homeassistant
+    id: room_temperature_input
+    entity_id: sensor.living_room_temperature
+
+thermia_itec_eco:
+  uart_id: uart_bus
+  room_sensor:
+    temperature: room_temperature_input
+    timeout: 3s
+
+binary_sensor:
+  - platform: thermia_itec_eco
+    room_sensor_active:
+      name: Room sensor active

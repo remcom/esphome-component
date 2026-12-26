@@ -1,5 +1,3 @@
-import json
-
 from esphome import automation
 import esphome.codegen as cg
 from esphome.components.http_request import CONF_HTTP_REQUEST_ID, HttpRequestComponent
@@ -18,10 +16,27 @@ MULTI_CONF = True
 
 CONF_API_KEY = "api_key"
 CONF_ALBUM_ID = "album_id"
+CONF_FAVORITES = "favorites"
 CONF_IMAGE_ID = "image_id"
+CONF_IMMICH_ID = "immich_id"
+CONF_PERSON_ID = "person_id"
 
 immich_ns = cg.esphome_ns.namespace("immich")
 Immich = immich_ns.class_("Immich", cg.PollingComponent)
+
+
+def _validate_selection(config: ConfigType) -> ConfigType:
+    if not (
+        CONF_ALBUM_ID in config or CONF_PERSON_ID in config or config[CONF_FAVORITES]
+    ):
+        raise cv.Invalid(
+            f"Nothing to show: set {CONF_ALBUM_ID}, {CONF_PERSON_ID} or "
+            f"{CONF_FAVORITES}: true"
+        )
+    return config
+
+
+UUID_LIST = cv.All(cv.ensure_list(cv.uuid), cv.Length(min=1, max=32))
 
 CONFIG_SCHEMA = cv.All(
     cv.Schema(
@@ -30,47 +45,35 @@ CONFIG_SCHEMA = cv.All(
             cv.GenerateID(CONF_HTTP_REQUEST_ID): cv.use_id(HttpRequestComponent),
             cv.Required(CONF_URL): cv.url,
             cv.Required(CONF_API_KEY): cv.string_strict,
-            cv.Required(CONF_ALBUM_ID): cv.uuid,
+            # With several albums or people, one of each is picked for every photo
+            cv.Optional(CONF_ALBUM_ID): UUID_LIST,
+            cv.Optional(CONF_PERSON_ID): UUID_LIST,
+            cv.Optional(CONF_FAVORITES, default=False): cv.boolean,
             cv.Required(CONF_IMAGE_ID): cv.use_id(OnlineImage),
         }
     ).extend(cv.polling_component_schema("30s")),
+    _validate_selection,
     cv.require_esphome_version(2026, 12, 0),
 )
-
-
-def search_body(album_id: str) -> str:
-    """Body of the search request: one random image asset from the album.
-
-    Videos are excluded. People and EXIF data are left out to keep the response
-    small; only the asset id is used.
-    """
-    return json.dumps(
-        {
-            "albumIds": [album_id],
-            "size": 1,
-            "type": "IMAGE",
-            "withExif": False,
-            "withPeople": False,
-        },
-        separators=(",", ":"),
-    )
 
 
 async def to_code(config: ConfigType) -> None:
     image = await cg.get_variable(config[CONF_IMAGE_ID])
     base_url = config[CONF_URL].rstrip("/")
-    album_id = str(config[CONF_ALBUM_ID])
     var = cg.new_Pvariable(
         config[CONF_ID],
         image,
         base_url,
         f"{base_url}/api/search/random",
         config[CONF_API_KEY],
-        album_id,
-        search_body(album_id),
     )
     await cg.register_component(var, config)
     await cg.register_parented(var, config[CONF_HTTP_REQUEST_ID])
+    if (album_ids := config.get(CONF_ALBUM_ID)) is not None:
+        cg.add(var.set_album_ids([str(album_id) for album_id in album_ids]))
+    if (person_ids := config.get(CONF_PERSON_ID)) is not None:
+        cg.add(var.set_person_ids([str(person_id) for person_id in person_ids]))
+    cg.add(var.set_favorites(config[CONF_FAVORITES]))
 
 
 IMMICH_ACTION_SCHEMA = automation.maybe_simple_id(
@@ -88,6 +91,25 @@ for _name, _call in (
     automation.register_apply_action(
         f"immich.{_name}", IMMICH_ACTION_SCHEMA, automation.ApplyCall(_call)
     )
+
+
+def _album_id(value: object) -> str:
+    """An album UUID, or an empty string for the configured albums."""
+    if value == "":
+        return ""
+    return str(cv.uuid(value))
+
+
+automation.register_apply_action(
+    "immich.set_album",
+    cv.Schema(
+        {
+            cv.GenerateID(): cv.use_id(Immich),
+            cv.Required(CONF_ALBUM_ID): cv.templatable(_album_id),
+        }
+    ),
+    automation.ApplyCall("set_album({})", ((CONF_ALBUM_ID, cg.std_string),)),
+)
 
 automation.register_apply_condition(
     "immich.is_running", IMMICH_ACTION_SCHEMA, "is_running()"
