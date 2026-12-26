@@ -15,6 +15,8 @@ of each release are on [GitHub](https://github.com/remcom/esphome-component/rele
 
 ### Fixed
 
+- `aqara_fp2`: a zone's `motion` no longer turns on when somebody leaves it.
+- `aqara_fp2`: a write the radar refuses is logged, and a refused change from Home Assistant is undone.
 - `sunspec`: direct write-back can use the register's own scale (`power_limit_multiply`).
 - `thermia_itec_eco`: setpoint and hot water requests are refused without a current room temperature, and
   dropped when they cannot be sent within a minute. They used to be carried out whenever the temperature came
@@ -32,13 +34,21 @@ of each release are on [GitHub](https://github.com/remcom/esphome-component/rele
 - `aqara_fp2`: zones that can be drawn from Home Assistant with `x1`/`y1`/`x2`/`y2` numbers.
 - `aqara_fp2`: `target_update_interval`, sensitivity selects for the whole area and per zone, and detection of
   a radar that restarted by itself.
+- `aqara_fp2`: `reset_presence` button, zone enter/leave events, posture and classification per target, and
+  numbers for the interference, exit and room areas.
+- `aqara_fp2`: fall detection and sleep tracking (`mode`). Not tested on a real FP2 yet.
 - `grid_meter`: `frequency` input, `client_connected` and `data_valid` binary sensors.
 - `immich`: several albums, people, favourites, `immich.set_album`, and the photo's date and place as text
   sensors. `immich.next_image` during a download is no longer lost.
+- `immich`: photos of this day in earlier years (`on_this_day`) and a date range (`taken_after`,
+  `taken_before`).
 - `shelly_ht_gen3`: low battery warning (`low_level`, `low_battery`), `temperature_min_change`,
   `humidity_min_change` and `reading_timeout`.
 - `sunspec`: `apparent_power`, `reactive_power`, `power_factor` and `fault` inputs, `default_revert_timeout`,
   `restore_full_power_after`, and entities for the active limit and connected clients.
+- `sunspec`: power per string (`strings`, SunSpec Model 160), and a warning when the inverter uses another limit
+  than requested (`power_limit_feedback`, `limit_mismatch`).
+- `thermia_itec_eco`: `climate` entity, heat energy, COP per day and per season, and a warning for short cycling.
 - `thermia_itec_eco`: compressor run time, starts and defrost counters, estimated water flow, heat output and
   COP, and the `room_sensor_active` binary sensor.
 - Example configurations for every component in `examples/`.
