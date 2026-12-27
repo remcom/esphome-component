@@ -1,5 +1,8 @@
 #pragma once
 
+// Ported from formatBCE/Respeaker-Lite-ESPHome-integration (C++ code GPLv3, the ESPHome License);
+// restructured, see docs/respeaker_lite.md
+
 #include "esphome/components/i2c/i2c.h"
 #include "esphome/core/component.h"
 #include "esphome/core/defines.h"

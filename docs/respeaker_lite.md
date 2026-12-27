@@ -11,7 +11,9 @@ Controls the XMOS XU316 audio processor of the Seeed ReSpeaker Lite Voice Kit
 The audio itself goes over I2S and uses ESPHome's stock components (`i2s_audio`, `resampler`,
 `mixer`, `aic3204`). For a complete voice satellite, see [the example configuration](#example-voice-satellite).
 
-Ported from [formatBCE/Respeaker-Lite-ESPHome-integration](https://github.com/formatBCE/Respeaker-Lite-ESPHome-integration).
+Ported from [formatBCE/Respeaker-Lite-ESPHome-integration](https://github.com/formatBCE/Respeaker-Lite-ESPHome-integration),
+which has the same license as ESPHome: GPLv3 for the C++ code, MIT for the rest
+([LICENSE.md](https://github.com/formatBCE/Respeaker-Lite-ESPHome-integration/blob/main/LICENSE.md)).
 
 ## Example: voice satellite
 
@@ -188,8 +190,6 @@ the `mic_mute` binary sensor.
 
 ## Limitations
 
-- The I2C protocol (DFU, mute, version) is the upstream one, but the code is restructured and has so far
-  only been compile-tested and run against a simulated XMOS, not on a device.
 - The mic mute state is polled over I2C (20 requests per second) while a `mic_mute` sensor is configured.
 - A failed update leaves the XMOS without audio until it is flashed again (reboot to retry, or flash it
   over USB).

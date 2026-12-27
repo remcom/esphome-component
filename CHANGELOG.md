@@ -36,7 +36,7 @@ of each release are on [GitHub](https://github.com/remcom/esphome-component/rele
   a radar that restarted by itself.
 - `aqara_fp2`: `reset_presence` button, zone enter/leave events, posture and classification per target, and
   numbers for the interference, exit and room areas.
-- `aqara_fp2`: fall detection and sleep tracking (`mode`). Not tested on a real FP2 yet.
+- `aqara_fp2`: fall detection and sleep tracking (`mode`).
 - `grid_meter`: `frequency` input, `client_connected` and `data_valid` binary sensors.
 - `immich`: several albums, people, favourites, `immich.set_album`, and the photo's date and place as text
   sensors. `immich.next_image` during a download is no longer lost.
