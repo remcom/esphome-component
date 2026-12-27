@@ -14,6 +14,11 @@ UC8119 segment e-paper, 4× AA or USB-C). The component:
 
 Temperature and humidity come from ESPHome's stock `sht3xd` sensor; the component only displays them.
 
+![The display with normal readings, a low battery, no sensor reading, and at the start of an update](images/shelly_ht_gen3.svg)
+
+*Drawing, not a photo: the characters are the ones the component shows, their place on the panel is
+approximate.*
+
 Based on [oxynatOr/esphome-shelly_ht_gen3](https://github.com/oxynatOr/esphome-shelly_ht_gen3)
 (`shelly_ht_display`) and [oxynatOr/esphome-uc8119](https://github.com/oxynatOr/esphome-uc8119)
 (`uc8119`), both MIT. This is not a copy of those components but a reworked version: the panel

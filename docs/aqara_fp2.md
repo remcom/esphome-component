@@ -105,6 +105,11 @@ The pin numbers above are placeholders; use the ones of your FP2 board.
 A grid is 14 rows of 14 cells: `X` marks an active cell, `.` or `-` an inactive one; spaces are
 ignored. The 14×14 area maps to rows 0–13 and columns 2–15 of the radar's native 20×16 map.
 
+![A grid of 14 by 14 cells with zone_1 from a YAML grid and zone_2 from corner numbers](images/aqara_fp2_zones.svg)
+
+`zone_1` is the `grid` from the example above; `zone_2` is drawn with
+[numbers](#zones-from-home-assistant).
+
 ### Zones from Home Assistant
 
 With the `number` platform a zone can be moved and resized without a new firmware, like the zones of
