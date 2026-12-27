@@ -336,8 +336,9 @@ configuration. When it does not come up in the chosen mode after three attempts,
 somebody is in bed, and become unknown after a minute without a value.
 
 > **Not a medical or safety device.** Both modes are written from what others found out about the radar's
-> protocol, not from documentation by Aqara. Do not rely on them to notice a fall. Fall detection is probably meant for a sensor on the ceiling, and which side of the bed `side_1` and
-> `side_2` are is not known: try both.
+> protocol, not from documentation by Aqara. Do not rely on them to notice a fall. Fall detection is
+> probably meant for a sensor on the ceiling, and which side of the bed `side_1` and `side_2` are is not
+> known: try both.
 
 ## How it works
 
