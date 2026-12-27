@@ -24,7 +24,9 @@ def load_font() -> dict[str, int]:
         return [int(code, 16) for code in re.findall(r"0x[0-9A-F]{2}", body)]
 
     font = {str(i): code for i, code in enumerate(table("SEG7_DIGITS"))}
-    font |= {chr(ord("A") + i): code for i, code in enumerate(table("SEG7ALPHA_LETTERS"))}
+    font |= {
+        chr(ord("A") + i): code for i, code in enumerate(table("SEG7ALPHA_LETTERS"))
+    }
     for name, char in (("MINUS", "-"), ("DOT", "."), ("BLANK", " ")):
         font[char] = int(re.search(rf"SEG7_{name} = (0x[0-9A-F]+)", text).group(1), 16)
     return font
@@ -56,40 +58,73 @@ def digit(code: int, x: float, y: float, w: float, h: float) -> str:
         vertical(left, top, mid),
         horizontal(mid),
     ]
-    return "".join(f"<polygon points='{p}'/>" for i, p in enumerate(segments) if code >> (6 - i) & 1)
+    return "".join(
+        f"<polygon points='{p}'/>"
+        for i, p in enumerate(segments)
+        if code >> (6 - i) & 1
+    )
 
 
-def text_digits(font: dict[str, int], text: str, x: float, y: float, w: float, h: float) -> str:
-    step = w * 1.25
-    return "".join(digit(font[c.upper()], x + i * step, y, w, h) for i, c in enumerate(text))
+def text_digits(
+    font: dict[str, int],
+    text: str,
+    position: tuple[float, float],
+    size: tuple[float, float],
+) -> str:
+    """Draw a row of digits; position is the top left corner, size that of one digit."""
+    x, y = position
+    w, h = size
+    return "".join(
+        digit(font[c.upper()], x + i * w * 1.25, y, w, h) for i, c in enumerate(text)
+    )
 
 
-def panel(font: dict[str, int], x: float, y: float, title: str, screen: dict[str, object]) -> str:
+def panel(
+    font: dict[str, int], x: float, y: float, title: str, screen: dict[str, object]
+) -> str:
     """Draw one display: clock and icons on top, temperature in the middle, humidity below."""
     out = [f"<g transform='translate({x} {y})'>"]
-    out.append(f"<rect width='300' height='300' rx='18' fill='{PAPER}' stroke='#b9b7ad' stroke-width='2'/>")
+    out.append(
+        f"<rect width='300' height='300' rx='18' fill='{PAPER}' stroke='#b9b7ad' stroke-width='2'/>"
+    )
     out.append(f"<g fill='{INK}'>")
-    out.append(text_digits(font, screen["clock"][:2], 82, 24, 26, 46))
-    out.append(text_digits(font, screen["clock"][2:], 158, 24, 26, 46))
+    out.append(text_digits(font, screen["clock"][:2], (82, 24), (26, 46)))
+    out.append(text_digits(font, screen["clock"][2:], (158, 24), (26, 46)))
     if screen.get("colon"):
-        out.append("<circle cx='149' cy='38' r='3.5'/><circle cx='149' cy='56' r='3.5'/>")
+        out.append(
+            "<circle cx='149' cy='38' r='3.5'/><circle cx='149' cy='56' r='3.5'/>"
+        )
     if (bars := screen.get("signal")) is not None:
-        out += [f"<rect x='{22 + i * 8}' y='{52 - i * 6}' width='5' height='{8 + i * 6}'/>" for i in range(bars)]
+        out += [
+            f"<rect x='{22 + i * 8}' y='{52 - i * 6}' width='5' height='{8 + i * 6}'/>"
+            for i in range(bars)
+        ]
     if (bars := screen.get("battery")) is not None:
-        out.append(f"<rect x='238' y='36' width='38' height='20' rx='3' fill='none' stroke='{INK}' stroke-width='2.5'/>")
+        out.append(
+            f"<rect x='238' y='36' width='38' height='20' rx='3' fill='none' stroke='{INK}' stroke-width='2.5'/>"
+        )
         out.append("<rect x='277' y='42' width='4' height='8'/>")
-        out += [f"<rect x='{242 + i * 8}' y='40' width='6' height='12'/>" for i in range(bars)]
-    out.append(text_digits(font, screen["big"], 28, 96, 56, 104))
+        out += [
+            f"<rect x='{242 + i * 8}' y='40' width='6' height='12'/>"
+            for i in range(bars)
+        ]
+    out.append(text_digits(font, screen["big"], (28, 96), (56, 104)))
     if screen.get("point"):
         out.append("<circle cx='161' cy='199' r='5'/>")
     if unit := screen.get("unit"):
-        out.append(f"<circle cx='240' cy='104' r='6' fill='none' stroke='{INK}' stroke-width='3.5'/>")
+        out.append(
+            f"<circle cx='240' cy='104' r='6' fill='none' stroke='{INK}' stroke-width='3.5'/>"
+        )
         out.append(digit(font[unit], 252, 98, 26, 46))
-    out.append(text_digits(font, screen["humidity"], 168, 226, 30, 52))
+    out.append(text_digits(font, screen["humidity"], (168, 226), (30, 52)))
     if screen.get("percent"):
-        out.append(f"<text x='246' y='277' font-size='34' font-weight='bold' {FONT}>%</text>")
+        out.append(
+            f"<text x='246' y='277' font-size='34' font-weight='bold' {FONT}>%</text>"
+        )
     out.append("</g>")
-    out.append(f"<text x='150' y='328' font-size='17' text-anchor='middle' fill='#808080' {FONT}>{title}</text></g>")
+    out.append(
+        f"<text x='150' y='328' font-size='17' text-anchor='middle' fill='#808080' {FONT}>{title}</text></g>"
+    )
     return "".join(out)
 
 
@@ -97,13 +132,49 @@ def draw_shelly() -> str:
     font = load_font()
     reading = {"signal": 4, "unit": "C", "percent": True}
     screens = [
-        ("Normal", reading | {"clock": "1234", "colon": True, "battery": 3, "big": "214", "point": True, "humidity": "47"}),
-        ("Low battery", reading | {"clock": " Lo ", "battery": 0, "big": "214", "point": True, "humidity": "47"}),
-        ("No reading from the sensor", reading | {"clock": "1234", "colon": True, "battery": 3, "big": "-- ", "humidity": "--"}),
+        (
+            "Normal",
+            reading
+            | {
+                "clock": "1234",
+                "colon": True,
+                "battery": 3,
+                "big": "214",
+                "point": True,
+                "humidity": "47",
+            },
+        ),
+        (
+            "Low battery",
+            reading
+            | {
+                "clock": " Lo ",
+                "battery": 0,
+                "big": "214",
+                "point": True,
+                "humidity": "47",
+            },
+        ),
+        (
+            "No reading from the sensor",
+            reading
+            | {
+                "clock": "1234",
+                "colon": True,
+                "battery": 3,
+                "big": "-- ",
+                "humidity": "--",
+            },
+        ),
         ("Update started", {"clock": " ESP", "big": "otA", "humidity": " ."}),
     ]
-    body = "".join(panel(font, 10 + 330 * (i % 2), 10 + 350 * (i // 2), *s) for i, s in enumerate(screens))
-    return svg(650, 700, "Drawing of the Shelly H&amp;T Gen3 display in four states", body)
+    body = "".join(
+        panel(font, 10 + 330 * (i % 2), 10 + 350 * (i // 2), *s)
+        for i, s in enumerate(screens)
+    )
+    return svg(
+        650, 700, "Drawing of the Shelly H&amp;T Gen3 display in four states", body
+    )
 
 
 def draw_zones() -> str:
@@ -118,8 +189,12 @@ def draw_zones() -> str:
     out = []
     for n in range(14):
         centre = n * size + size / 2
-        out.append(f"<text x='{left + centre}' y='{top - 10}' text-anchor='middle' {grey}>{n + 1}</text>")
-        out.append(f"<text x='{left - 10}' y='{top + centre + 5}' text-anchor='end' {grey}>{n + 1}</text>")
+        out.append(
+            f"<text x='{left + centre}' y='{top - 10}' text-anchor='middle' {grey}>{n + 1}</text>"
+        )
+        out.append(
+            f"<text x='{left - 10}' y='{top + centre + 5}' text-anchor='end' {grey}>{n + 1}</text>"
+        )
         for col in range(14):
             fill = "none"
             if rows[n][col] == "X":
@@ -139,7 +214,9 @@ def draw_zones() -> str:
     for i, (colour, name, detail) in enumerate(legend):
         y = top + 10 + i * 60
         out.append(f"<rect x='{x}' y='{y}' width='18' height='18' fill='{colour}'/>")
-        out.append(f"<text x='{x + 28}' y='{y + 14}' fill='#808080' font-size='16' font-weight='bold' {FONT}>{name}</text>")
+        out.append(
+            f"<text x='{x + 28}' y='{y + 14}' fill='#808080' font-size='16' font-weight='bold' {FONT}>{name}</text>"
+        )
         out.append(f"<text x='{x + 28}' y='{y + 34}' {grey}>{detail}</text>")
     return svg(730, 510, "Grid of 14 by 14 cells with two zones", "".join(out))
 
