@@ -57,6 +57,7 @@ tests/
 script/clang-tidy.sh       # clang-tidy over the host builds of tests/components/*/test*.host.yaml
 script/check-examples.sh   # esphome config (or compile) of examples/ against this checkout
 script/set-release.sh      # points the ref in README, docs and examples at a release tag
+script/draw-images.py      # draws docs/images/*.svg from seg7_font.h and the FP2 example; rerun after changing those
 CHANGELOG.md               # user-facing changes per release
 .github/dependabot.yml     # weekly updates of actions and Python packages (clang-tidy only by hand, with ESPHome)
 .github/workflows/ci.yml   # lint, clang-tidy, schema tests, example check, compile matrix, host integration tests
