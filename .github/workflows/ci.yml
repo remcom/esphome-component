@@ -177,3 +177,17 @@ jobs:
       - name: Device logs
         if: always()
         run: cat grid_meter.log sunspec.log
+
+  ci-passed:
+    # The only check the rule on main requires, so auto-merge waits for every job.
+    # Add new jobs to `needs`.
+    name: CI passed
+    if: always()  # a skipped required check counts as passed
+    needs: [lint, clang-tidy, schema, examples, list-configs, compile, compile-min-version, integration]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ toJson(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' > /dev/null
