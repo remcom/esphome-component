@@ -1,0 +1,48 @@
+# Finds out early when a coming ESPHome release breaks a component. The outcome is kept in one
+# issue: opened when a run fails, closed when a run passes again.
+name: ESPHome beta and dev
+
+on:
+  schedule:
+    - cron: "17 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  beta:
+    uses: ./.github/workflows/ci.yml
+    with:
+      # The b1 allows pre-releases of ESPHome only. Without a beta this is the latest release.
+      esphome: esphome>=2026.12.0b1
+
+  dev:
+    uses: ./.github/workflows/ci.yml
+    with:
+      esphome: https://github.com/esphome/esphome/archive/refs/heads/dev.zip
+
+  report:
+    name: Update the issue
+    needs: [beta, dev]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BETA: ${{ needs.beta.result }}
+          DEV: ${{ needs.dev.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          body="ESPHome beta: $BETA, dev: $DEV. See $RUN_URL"
+          issue=$(gh issue list --label esphome-next --state open --limit 1 --json number --jq '.[].number')
+          if [[ "$BETA" == success && "$DEV" == success ]]; then
+            if [[ -n "$issue" ]]; then gh issue close "$issue" --comment "$body"; fi
+          elif [[ -n "$issue" ]]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "Tests fail on a coming ESPHome version" --label esphome-next --body "$body"
+          fi

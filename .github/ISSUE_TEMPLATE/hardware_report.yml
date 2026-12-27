@@ -1,0 +1,62 @@
+name: Hardware report
+description: Tell what works (or not) on your device, also when everything is fine
+labels: [hardware-report]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Several protocols here are reverse-engineered. Reports from real devices show which values
+        and options can be trusted.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - aqara_fp2
+        - grid_meter
+        - immich
+        - respeaker_lite
+        - shelly_ht_gen3
+        - sunspec
+        - thermia_itec_eco
+    validations:
+      required: true
+  - type: input
+    id: release
+    attributes:
+      label: Release
+      description: The `ref` in your `external_components`
+      placeholder: 2026.12.1
+    validations:
+      required: true
+  - type: input
+    id: esphome
+    attributes:
+      label: ESPHome version
+      placeholder: 2026.12.2
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware
+      description: The board, and the device it is connected to (inverter, heat pump, meter, GX device, …)
+    validations:
+      required: true
+  - type: textarea
+    id: works
+    attributes:
+      label: What did you test, and what works?
+      description: For values, say what you compared them with (for example the device's own display)
+    validations:
+      required: true
+  - type: textarea
+    id: fails
+    attributes:
+      label: What does not work or looks wrong?
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or captures
+      description: Check for secrets first
+      render: text

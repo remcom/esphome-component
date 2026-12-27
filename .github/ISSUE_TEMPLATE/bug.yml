@@ -1,0 +1,61 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - aqara_fp2
+        - grid_meter
+        - immich
+        - respeaker_lite
+        - shelly_ht_gen3
+        - sunspec
+        - thermia_itec_eco
+    validations:
+      required: true
+  - type: input
+    id: release
+    attributes:
+      label: Release
+      description: The `ref` in your `external_components`
+      placeholder: 2026.12.1
+    validations:
+      required: true
+  - type: input
+    id: esphome
+    attributes:
+      label: ESPHome version
+      placeholder: 2026.12.2
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware
+      description: The board, and the device it is connected to (inverter, heat pump, meter, GX device, …)
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happens, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration
+      description: The relevant YAML. Remove passwords, API keys and other secrets.
+      render: yaml
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: >-
+        From boot if possible, with `logger` at `level: DEBUG`. Check for secrets first.
+      render: text
