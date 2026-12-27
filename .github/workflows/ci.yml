@@ -4,36 +4,73 @@ on:
   push:
     branches: [main]
   pull_request:
+  # esphome-next.yml runs the same tests on the ESPHome beta and dev versions
+  workflow_call:
+    inputs:
+      esphome:
+        description: pip requirement of the ESPHome version to test instead of the pinned one
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.esphome }}
   cancel-in-progress: true
 
 env:
   PYTHON_VERSION: "3.14"
   # Oldest ESPHome release the components support (cv.require_esphome_version)
   ESPHOME_MIN_VERSION: "2026.12.0"
+  # Empty except when called by esphome-next.yml
+  ESPHOME_OVERRIDE: ${{ inputs.esphome }}
 
 jobs:
+  changes:
+    name: Detect docs-only changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      # A pull request that only touches documentation skips the jobs that compile. HEAD is the
+      # merge commit, so its first parent is the base branch. Everything else runs all jobs.
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          code=true
+          if [[ "$EVENT" == pull_request ]]; then
+            files=$(git diff --no-renames --name-only HEAD^1 HEAD)
+            echo "$files"
+            if ! grep -qvE '\.md$|^docs/|^LICENSE$|^\.github/ISSUE_TEMPLATE/' <<< "$files"; then
+              code=false
+            fi
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   lint:
     name: Lint (ruff, clang-format)
+    if: ${{ !inputs.esphome }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: pre-commit/action@v3.0.1
+      - uses: pre-commit/action@2c7b3805fd2a0fd8c1884dcaebf91fc102a13ecd # v3.0.1
 
   clang-tidy:
     name: clang-tidy
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && !inputs.esphome }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -44,34 +81,40 @@ jobs:
     name: Schema tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
       - run: pip install -r requirements.txt
+      - if: ${{ inputs.esphome }}
+        run: pip install --upgrade "$ESPHOME_OVERRIDE"
       - run: pytest -k schema -v
 
   examples:
     name: Validate example configs
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
       - run: pip install -r requirements.txt
+      - if: ${{ inputs.esphome }}
+        run: pip install --upgrade "$ESPHOME_OVERRIDE"
       # Points the examples at this checkout instead of GitHub, then runs esphome config
       - run: script/check-examples.sh
 
   list-configs:
     name: List compile configs
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     outputs:
       configs: ${{ steps.list.outputs.configs }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: list
         run: |
           configs=$(ls tests/components/*/test*.yaml | jq -R -s -c 'split("\n") | map(select(length > 0))')
@@ -86,18 +129,20 @@ jobs:
       matrix:
         config: ${{ fromJson(needs.list-configs.outputs.configs) }}
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
       - run: pip install -r requirements.txt
+      - if: ${{ inputs.esphome }}
+        run: pip install --upgrade "$ESPHOME_OVERRIDE"
       - id: platform
         # tests/components/<name>/test[-variant].<platform>.yaml -> <platform>
         env:
           CONFIG: ${{ matrix.config }}
         run: echo "platform=$(basename "$CONFIG" .yaml | sed 's/.*\.//')" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6.1.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.platformio
           key: platformio-${{ steps.platform.outputs.platform }}-${{ hashFiles('requirements.txt') }}
@@ -108,10 +153,12 @@ jobs:
 
   compile-min-version:
     name: Compile on oldest supported ESPHome (host)
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && !inputs.esphome }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - run: pip install "esphome==$ESPHOME_MIN_VERSION"
@@ -127,14 +174,18 @@ jobs:
 
   integration:
     name: Integration tests (host build)
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
       - run: pip install -r requirements.txt
+      - if: ${{ inputs.esphome }}
+        run: pip install --upgrade "$ESPHOME_OVERRIDE"
       - name: Build host binaries
         run: |
           esphome compile tests/components/grid_meter/test.host.yaml
@@ -180,14 +231,19 @@ jobs:
 
   ci-passed:
     # The only check the rule on main requires, so auto-merge waits for every job.
-    # Add new jobs to `needs`.
+    # Add new jobs to `needs`, and to `may_skip` when docs-only changes skip them.
     name: CI passed
-    if: always()  # a skipped required check counts as passed
-    needs: [lint, clang-tidy, schema, examples, list-configs, compile, compile-min-version, integration]
+    if: ${{ always() && !inputs.esphome }}  # a skipped required check counts as passed
+    needs: [changes, lint, clang-tidy, schema, examples, list-configs, compile, compile-min-version, integration]
     runs-on: ubuntu-latest
     steps:
       - env:
           RESULTS: ${{ toJson(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' > /dev/null
+          echo "$RESULTS" | jq -e '
+            ["clang-tidy", "list-configs", "compile", "compile-min-version", "integration"] as $may_skip
+            | (.changes.outputs.code == "false") as $docs_only
+            | all(to_entries[]; .key as $job | .value.result == "success"
+                or ($docs_only and .value.result == "skipped" and ($may_skip | index($job)) != null))
+          ' > /dev/null

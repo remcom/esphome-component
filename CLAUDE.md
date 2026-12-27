@@ -60,6 +60,8 @@ script/set-release.sh      # points the ref in README, docs and examples at a re
 CHANGELOG.md               # user-facing changes per release
 .github/dependabot.yml     # weekly updates of actions and Python packages (clang-tidy only by hand, with ESPHome)
 .github/workflows/ci.yml   # lint, clang-tidy, schema tests, example check, compile matrix, host integration tests
+.github/workflows/esphome-next.yml  # weekly: ci.yml on ESPHome beta and dev (`workflow_call`), result in an issue labelled `esphome-next`
+.github/ISSUE_TEMPLATE/    # issue forms; a new component goes in the dropdown of bug.yml and hardware_report.yml
 ```
 
 ### Adding a new component
@@ -69,7 +71,11 @@ CHANGELOG.md               # user-facing changes per release
 3. `tests/<name>/test_schema.py` (no hardware) and, where useful, an integration test using the shared `client` fixture
 4. `tests/components/<name>/common.yaml` and a `test.<platform>.yaml` per platform (CI compiles every `tests/components/*/test*.yaml` automatically)
 5. `examples/<name>/<device>.yaml` (`script/check-examples.sh` picks it up; it needs exactly one `  - source: github://remcom/esphome-component@<ref>` line)
-6. Add a row to the component tables in `README.md` and this file
+6. Add a row to the component tables in `README.md` (also under Requirements) and this file, and the name to the issue forms
+
+### CI
+
+`main` requires only `CI passed`, which checks the results of all jobs; add a new job to its `needs`. Pull requests that change only documentation skip the compiling jobs (`changes` job). Actions are pinned to a commit SHA with the version in a comment, which Dependabot updates. PRs are squash-merged.
 
 ### Releases
 

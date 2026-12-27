@@ -12,6 +12,17 @@ A collection of [ESPHome](https://esphome.io) external components, all served fr
 | `thermia_itec_eco` | Reads a Thermia iTec Eco heat pump from its internal RS485 bus, and can act as its room sensor (room temperature, setpoint, hot water top-up) | [docs/thermia_itec_eco.md](docs/thermia_itec_eco.md) |
 | `sunspec` | Runs a SunSpec Modbus TCP server for a solar inverter (Models 1, 101/103, 120, 123) with power-limit write-back | [docs/sunspec.md](docs/sunspec.md) |
 
+How `grid_meter` and `sunspec` fit in a Victron system:
+
+```mermaid
+flowchart LR
+  P1[DSMR P1 smart meter] -->|P1 port| GM[ESP with grid_meter]
+  PV[Solar inverter] <-->|RS485 Modbus| SS[ESP with sunspec]
+  GM -->|EM24 over Modbus TCP| GX[Victron Cerbo GX]
+  SS -->|SunSpec Modbus TCP: power, energy| GX
+  GX -->|power limit| SS
+```
+
 These components were previously published as separate repositories:
 [victron-grid-meter-esphome](https://github.com/remcom/victron-grid-meter-esphome) and
 [sunspec-esphome](https://github.com/remcom/sunspec-esphome).
@@ -69,10 +80,19 @@ tests/conftest.py          # Shared pytest options and fixtures (Modbus TCP clie
 
 ## Requirements
 
-ESPHome 2026.12.0 or newer. `grid_meter` and `sunspec` use ESPHome's `socket` component and are
-compile-tested on ESP32 (ESP-IDF and Arduino), ESP8266, RP2040 (Pico W) and the host platform.
-`aqara_fp2` targets the FP2's ESP32 and is compile-tested on ESP32 (ESP-IDF and Arduino) and host.
-`immich` is compile-tested on ESP32 (ESP-IDF and Arduino) and host.
+ESPHome 2026.12.0 or newer. CI compiles every component for the platforms below, and for the host platform:
+
+| Component | Made for | ESP32 (ESP-IDF, Arduino) | ESP8266 | RP2040 (Pico W) |
+|-----------|----------|:---:|:---:|:---:|
+| `aqara_fp2` | Aqara FP2 (ESP32) | ✓ | – | – |
+| `grid_meter` | Any board with a DSMR P1 reader and a network connection | ✓ | ✓ | ✓ |
+| `immich` | Boards with a display | ✓ | – | – |
+| `respeaker_lite` | Seeed ReSpeaker Lite with XIAO ESP32-S3 | ✓ | – | – |
+| `shelly_ht_gen3` | Shelly H&T Gen3 (ESP32-C3) | ✓ | – | – |
+| `sunspec` | Any board with a network connection that reads the inverter | ✓ | ✓ | ✓ |
+| `thermia_itec_eco` | ESP32 with an RS485 transceiver | ✓ | – | – |
+
+A weekly run also tests the components on ESPHome's beta and dev versions.
 
 ## Running tests
 
@@ -100,6 +120,12 @@ pytest tests/*/test_host_build.py --host-builds -v
 
 The integration tests can also run against a host build instead of hardware; see the component docs. CI
 (`.github/workflows/ci.yml`) runs all of the above, including the integration tests against host builds.
+
+## Contributing
+
+Bug reports and reports of what works on your hardware are welcome as
+[issues](https://github.com/remcom/esphome-component/issues/new/choose). See [CONTRIBUTING.md](CONTRIBUTING.md)
+before opening a pull request, and [SECURITY.md](SECURITY.md) for security problems.
 
 ## License
 
