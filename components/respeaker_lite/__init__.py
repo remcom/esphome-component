@@ -1,3 +1,4 @@
+# Ported from formatBCE/Respeaker-Lite-ESPHome-integration (MIT, the ESPHome License)
 import hashlib
 from pathlib import Path
 

@@ -1,3 +1,5 @@
+// Ported from formatBCE/Respeaker-Lite-ESPHome-integration (C++ code GPLv3, the ESPHome License);
+// restructured, see docs/respeaker_lite.md
 #include "respeaker_lite.h"
 
 #include "esphome/core/application.h"

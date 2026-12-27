@@ -7,3 +7,5 @@ __pycache__/
 # ESPHome build output when compiling example configs locally
 .esphome/
 secrets.yaml
+# ESPHome writes one next to every config it compiles
+/tests/components/*/.gitignore

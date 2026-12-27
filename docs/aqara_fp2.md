@@ -336,9 +336,9 @@ configuration. When it does not come up in the chosen mode after three attempts,
 somebody is in bed, and become unknown after a minute without a value.
 
 > **Not a medical or safety device.** Both modes are written from what others found out about the radar's
-> protocol and are tested against a simulated radar only, not on a real FP2. Do not rely on them to notice a
-> fall. Fall detection is probably meant for a sensor on the ceiling, and which side of the bed `side_1` and
-> `side_2` are is not known: try both.
+> protocol, not from documentation by Aqara. Do not rely on them to notice a fall. Fall detection is
+> probably meant for a sensor on the ceiling, and which side of the bed `side_1` and `side_2` are is not
+> known: try both.
 
 ## How it works
 
@@ -374,8 +374,6 @@ on hardware yet. If the warning shows up in an empty room although the radar wor
 
 ## Scope / Limitations
 
-- Fall detection, sleep tracking, `reset_presence`, posture and the areas drawn from Home Assistant have
-  not been tested on a real FP2 yet.
 - Radar frames longer than 96 bytes (for example thermal data, which the stock start-up sequence
   enables) are checked and acknowledged but not processed.
 - The accelerometer is sampled at a fixed 100 ms: the stock firmware's orientation and vibration
